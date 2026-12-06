@@ -434,13 +434,12 @@ export class Hub extends DurableObject<Env> {
       if (Number.isInteger(schema) && schema >= 3 && schema <= 7) {
         const descriptor = await describeAgentConfig(state.server, this.settings, schema);
         const hasConfig = md5 !== descriptor.md5 || descriptor.hasCorrection;
-        const payload: Record<string, unknown> = Object.fromEntries(new URLSearchParams(descriptor.body));
-        payload.config_md5 = descriptor.md5;
         this.send(ws, {
           type: 'ack', ts: Date.now(), persisted: false, nextD1WriteAfterMs: ALARM_MS,
           nextWssReportAfterMs: state.server.wss_report_interval * 1000,
           config_schema: schema, config_md5: descriptor.md5, has_config: hasConfig,
-          ...(hasConfig ? { body: descriptor.body, config_body: descriptor.body, payload } : {}),
+          ua: String(this.settings.ua || 'cfsm'),
+          ...(hasConfig ? { body: descriptor.body, config_body: descriptor.body, payload: { ...descriptor.payload, config_md5: descriptor.md5 } } : {}),
         });
       } else {
         this.send(ws, { type: 'ack', ts: Date.now(), persisted: false, nextD1WriteAfterMs: ALARM_MS, nextWssReportAfterMs: state.server.wss_report_interval * 1000 });

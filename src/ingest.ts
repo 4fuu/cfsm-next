@@ -27,6 +27,8 @@ export interface AgentConfigDescriptor {
   body: string;
   md5: string;
   hasCorrection: boolean;
+  /** The same fields with their JSON types, as installed agents decode them. */
+  payload: Record<string, string | number>;
 }
 
 export class IngestError extends Error {
@@ -236,7 +238,7 @@ function normalizeHost(value: unknown): string {
   return String(value ?? '').trim().slice(0, 255);
 }
 
-export async function buildAgentConfig(server: ServerMeta, settings: SettingsValues, schemaVersion: number): Promise<{ body: string; md5: string; hasCorrection: boolean }> {
+export async function buildAgentConfig(server: ServerMeta, settings: SettingsValues, schemaVersion: number): Promise<Omit<AgentConfigDescriptor, 'schemaVersion'>> {
   const collectFallback = allowedNumber(server.collect_interval, [0, 1, 2, 5, 10], 0);
   let collectInterval = collectFallback;
   const reportInterval = allowedNumber(server.report_interval, [30, 60, 120, 180], 60);
@@ -270,7 +272,12 @@ export async function buildAgentConfig(server: ServerMeta, settings: SettingsVal
   if (server.rx_correction !== null) params.set('rx_correction', String(server.rx_correction));
   if (server.tx_correction !== null) params.set('tx_correction', String(server.tx_correction));
   const body = params.toString();
-  return { body, md5: await md5Hex(body), hasCorrection };
+  // An installed agent decodes the JSON payload into a typed struct, so the
+  // numbers stay numbers; a string here makes it drop the whole config.
+  const numeric = new Set(['collect_interval', 'report_interval', 'reset_day', 'schema_version', 'wss_report_interval', 'rx_correction', 'tx_correction']);
+  const payload: Record<string, string | number> = {};
+  for (const [key, value] of params) payload[key] = numeric.has(key) ? Number(value) : value;
+  return { body, md5: await md5Hex(body), hasCorrection, payload };
 }
 
 export async function describeAgentConfig(server: ServerMeta, settings: SettingsValues, schemaVersion: number): Promise<AgentConfigDescriptor> {

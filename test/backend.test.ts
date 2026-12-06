@@ -51,6 +51,16 @@ test('agent config response echoes schema, returns MD5, then 204 on match', asyn
   assert.ok(params.has('node_1'));
   assert.equal(descriptor.md5, await md5Hex(descriptor.body));
   assert.match(descriptor.md5, /^[0-9a-f]{32}$/);
+  // An installed agent decodes the JSON payload into a typed struct: the
+  // numbers must stay numbers, or it drops the whole configuration.
+  assert.equal(typeof descriptor.payload.collect_interval, 'number');
+  assert.equal(typeof descriptor.payload.report_interval, 'number');
+  assert.equal(typeof descriptor.payload.reset_day, 'number');
+  assert.equal(typeof descriptor.payload.schema_version, 'number');
+  assert.equal(typeof descriptor.payload.wss_report_interval, 'number');
+  assert.equal(descriptor.payload.collect_interval, 2);
+  assert.equal(descriptor.payload.schema_version, 5);
+  assert.equal(descriptor.payload.custom_ct, params.get('custom_ct'));
 
   const first = await updateResponse(new Request('https://example.test/update', { headers: { 'X-Agent-Config-Schema': '5', 'X-Agent-Config-Md5': 'none' } }), server, DEFAULT_SETTINGS);
   assert.equal(first.status, 200);
