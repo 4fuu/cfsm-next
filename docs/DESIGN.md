@@ -125,20 +125,38 @@ denser than the dashboard, but density comes from the same scale, never from new
 - **Budget for `/admin`**: transfer ≤ 80 KB compressed, JS ≤ 25 KB compressed, CSS shared
   with the dashboard, one request before first paint, no framework, no polling.
 
-## 8. Performance budget (from `references/perf.md`, tightened for this project)
+## 8. Performance budget
+
+The user set 100x as the target and asked for the limit of what is physically possible.
+These are the limits for the current fleet of six servers, measured by
+`scripts/bench/budget.mjs`. They are hard: a thread that cannot meet one reports the
+number it reached and why, rather than relaxing the limit.
 
 | Metric | Limit |
 |---|---|
-| Transfer for the dashboard, compressed | ≤ 60 KB |
-| JS for the dashboard, compressed | ≤ 15 KB |
-| CSS, compressed | ≤ 8 KB |
-| Requests before first paint of real data | 1 (the HTML) |
-| Font files | ≤ 2, subset to Latin, ≤ 40 KB total |
-| Layout shift | < 0.05 |
+| Transfer for the dashboard, compressed | ≤ 30 KB |
+| JS for the dashboard, compressed | ≤ 10 KB |
+| CSS, compressed | ≤ 6 KB |
+| Requests before first paint of real data | 1 (the HTML; nothing else may block it) |
+| Font files | ≤ 1 |
+| Font bytes, compressed | ≤ 10 KB |
+| Layout shift | < 0.01 |
 | Long tasks on load | 0 |
 
-These are hard limits. A thread that cannot meet one reports the number it reached and
-why, rather than relaxing the limit.
+What the limit means, so nobody chases a number that physics forbids:
+
+- **First paint and time to data** are bounded by one network round trip to the edge.
+  The page's own work must fit inside that: no render-blocking request, no script
+  execution before the data is on screen. An edge-cached page can approach the round
+  trip; it cannot beat it.
+- **Bytes** have no such floor. 245 KB today against 30 KB is the target; every kilobyte
+  under it is a win and gets reported.
+- **Reporting cost** is bounded by what must survive a restart: one checkpoint row per
+  server per 10 minutes and one chunk row per server per hour or day. Nothing on the
+  report path may touch D1.
+- **Fonts**: the first paint may use the system monospace stack. A subset of Geist Mono
+  is allowed only if it is at most 10 KB and never blocks the first paint
+  (`font-display: swap`, preloaded).
 
 ## 9. What the frontend must not do
 
