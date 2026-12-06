@@ -69,7 +69,7 @@ dashboard. It is denser than the dashboard; density comes from the theme's spaci
   validation error, settings saved, save failed, notification test sent, notification
   test failed, destructive confirmation.
 
-## Performance budget
+## 8. Performance budget
 
 The user asked for the fastest page that still looks like the theme. First paint carries
 the data; the runtime loads after it.
@@ -86,3 +86,11 @@ the data; the runtime loads after it.
 
 If a faithful port cannot meet a row, the port reports the number it reached and why.
 Bytes are the target to push on; the look is not negotiable.
+
+## 9. What the frontend must not do
+
+- No fetch before first paint: the HTML already contains the data.
+- No polling. Live updates arrive over the one WebSocket; when it is down, the page
+  reconnects with backoff and shows the last known state with its age.
+- No inline event handler attributes; listeners are attached in the island scripts.
+- No second design system beside the theme's.

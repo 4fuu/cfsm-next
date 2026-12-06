@@ -18,5 +18,5 @@
     "isolatedModules": true
   },
   "include": ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.mjs"],
-  "exclude": ["node_modules", "dist", "agent"]
+  "exclude": ["node_modules", "dist", "agent", "src/render/glyphscape"]
 }
