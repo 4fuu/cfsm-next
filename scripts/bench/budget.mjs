@@ -96,32 +96,54 @@ function listFiles(directory) {
 export function analyzeDist(distDirectory) {
   if (!existsSync(distDirectory)) return { available: false, reason: `${relative(repoRoot, distDirectory) || distDirectory} is absent` };
   const htmlPath = resolve(distDirectory, 'index.html');
+  const manifestPath = resolve(distDirectory, 'assets/manifest.json');
   const files = listFiles(distDirectory);
   if (files.length === 0) return { available: false, reason: `${relative(repoRoot, distDirectory) || distDirectory} contains no files` };
   const hasHtml = existsSync(htmlPath);
-  const assets = files.map((path) => {
-    const extension = extname(path).toLowerCase();
-    const type = path === htmlPath ? 'document' : extension === '.js' || extension === '.mjs' ? 'script' : extension === '.css' ? 'stylesheet' : /\.(woff2?|ttf|otf)$/.test(extension) ? 'font' : /\.(svg|png|jpe?g|webp|gif|ico)$/.test(extension) ? 'image' : 'other';
-    return { path: relative(distDirectory, path), type, compressed_bytes: gzipSync(readFileSync(path), { level: 9 }).byteLength };
-  });
-  const sum = (type) => assets.filter((asset) => asset.type === type).reduce((total, asset) => total + asset.compressed_bytes, 0);
+  const assets = files
+    .filter((path) => path !== manifestPath && path !== resolve(distDirectory, '.keep'))
+    .map((path) => {
+      const extension = extname(path).toLowerCase();
+      const type = path === htmlPath ? 'document' : extension === '.js' || extension === '.mjs' ? 'script' : extension === '.css' ? 'stylesheet' : /\.(woff2?|ttf|otf)$/.test(extension) ? 'font' : /\.(svg|png|jpe?g|webp|gif|ico)$/.test(extension) ? 'image' : 'other';
+      return { path: relative(distDirectory, path), type, compressed_bytes: gzipSync(readFileSync(path), { level: 9 }).byteLength };
+    });
+  let manifest = null;
+  try {
+    const candidate = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    const references = candidate?.dashboard?.references;
+    if (candidate?.schema === 1 && Array.isArray(references) && references.length > 0 && references.every((reference) => {
+      if (typeof reference !== 'string' || reference.startsWith('/') || reference.split(/[\\/]/).includes('..')) return false;
+      return existsSync(resolve(distDirectory, reference));
+    })) manifest = candidate;
+  } catch {
+    manifest = null;
+  }
+  const referenced = new Set(manifest?.dashboard?.references ?? []);
+  const dashboardAssets = manifest ? assets.filter((asset) => referenced.has(asset.path) || asset.path === 'index.html') : assets;
+  const onDemandAssets = manifest ? assets.filter((asset) => !referenced.has(asset.path) && asset.path !== 'index.html') : [];
+  const sum = (type) => dashboardAssets.filter((asset) => asset.type === type).reduce((total, asset) => total + asset.compressed_bytes, 0);
   const html = hasHtml ? readFileSync(htmlPath, 'utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '') : '';
   const names = fixtureServerNames();
   const htmlHasServerName = hasHtml && names.some((name) => html.includes(name));
   return {
     available: true,
     has_html: hasHtml,
+    reference_source: manifest ? 'manifest' : 'all-files-upper-bound',
     metrics: {
-      compressed_transfer_bytes: assets.reduce((total, asset) => total + asset.compressed_bytes, 0),
+      compressed_transfer_bytes: dashboardAssets.reduce((total, asset) => total + asset.compressed_bytes, 0),
       js_compressed_bytes: sum('script'),
       css_compressed_bytes: sum('stylesheet'),
-      font_files: assets.filter((asset) => asset.type === 'font').length,
+      font_files: dashboardAssets.filter((asset) => asset.type === 'font').length,
       font_compressed_bytes: sum('font'),
-      requests_before_data: htmlHasServerName ? 1 : null,
+      requests_before_data: htmlHasServerName || manifest ? 1 : null,
+      on_demand_asset_count: onDemandAssets.length,
+      on_demand_compressed_bytes: onDemandAssets.reduce((total, asset) => total + asset.compressed_bytes, 0),
       cumulative_layout_shift: null,
       long_tasks_count: null,
     },
     assets,
+    dashboard_assets: dashboardAssets,
+    on_demand_assets: onDemandAssets,
     html_has_fixture_server_name: htmlHasServerName,
   };
 }
@@ -240,7 +262,24 @@ async function main() {
   const evaluation = evaluateInput(input, budget, historyCaps, options.requireAll);
   const rows = [...evaluation.rows];
   if (!options.input && !options.browser) {
-    rows.unshift({ metric: 'Static build analysis', measured: staticResult?.available ? `${staticResult.assets.length} assets` : 'not measured', limit: 'dist/', status: staticResult?.available ? 'PASS' : 'SKIP', note: staticResult?.available ? (staticResult.has_html ? 'gzip level 9' : 'gzip level 9; no index.html (server-rendered), HTML checks need --browser') : staticResult?.reason });
+    rows.unshift(
+      {
+        metric: 'Static build analysis',
+        measured: staticResult?.available ? `${staticResult.dashboard_assets.length} referenced / ${staticResult.assets.length} total assets` : 'not measured',
+        limit: 'dist/',
+        status: staticResult?.available ? 'PASS' : 'SKIP',
+        note: staticResult?.available
+          ? `${staticResult.reference_source}; gzip level 9${staticResult.has_html ? '' : '; no index.html (server-rendered), HTML checks need --browser'}`
+          : staticResult?.reason,
+      },
+      {
+        metric: 'On-demand assets',
+        measured: staticResult?.available ? `${staticResult.on_demand_assets.length} files / ${(staticResult.metrics.on_demand_compressed_bytes / 1000).toFixed(2)} KB` : 'not measured',
+        limit: 'informational',
+        status: 'INFO',
+        note: staticResult?.reference_source === 'manifest' ? 'excluded from dashboard transfer' : 'all files counted as an upper bound',
+      },
+    );
   }
   const retentionPassed = retention.length > 0;
   rows.push({ metric: 'History retention policy', measured: `${retention.length} tiers parsed`, limit: 'docs/HISTORY.md', status: retentionPassed ? 'PASS' : 'FAIL', note: retention.map((tier) => `${tier.tier} ${tier.kept}`).join(', ') });

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 const { mount } = vi.hoisted(() => ({ mount: vi.fn() }))
 vi.mock("@/vendor/ascii-pond/pond.js", () => ({ mount }))
 
-import { startPond } from "./pond.ts"
+import { setPondPaused, startPond } from "./pond.ts"
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -30,17 +30,19 @@ describe("pond scene", () => {
     const setDimBoxes = vi.fn()
     const measure = vi.fn()
     const destroy = vi.fn()
+    const setPaused = vi.fn()
     mount.mockReturnValue({
       pond: { ripples: [] },
       renderer: { setDimBoxes },
       canvas,
       feed: vi.fn(),
       measure,
+      setPaused,
       setTheme: vi.fn(),
       destroy,
     })
 
-    const stop = startPond(canvas, { feed: true, fish: "many" })
+    const stop = startPond(canvas, { feed: true, fish: "many", paused: true })
     await vi.waitFor(() => expect(mount).toHaveBeenCalledOnce())
 
     const options = mount.mock.calls[0][1]
@@ -50,9 +52,12 @@ describe("pond scene", () => {
       feed: true,
       fps: 30,
       autoMeasure: false,
+      paused: true,
     })
     expect(options.maxDpr()).toBe(1)
     expect(measure).toHaveBeenCalledOnce()
+    setPondPaused(false)
+    expect(setPaused).toHaveBeenCalledWith(false)
 
     stop()
     expect(destroy).toHaveBeenCalledOnce()

@@ -957,7 +957,7 @@ export function PingSummaryLines({ lines, onClick }: { lines: ProbeLine[]; onCli
       type="button"
       onClick={onClick}
       data-tip={t("查看网络延迟图表")}
-      className="cursor-pointer rounded-sm text-right outline-none hover:underline hover:decoration-border hover:underline-offset-4 focus-visible:ring-[3px] focus-visible:ring-ring/50"
+      className="min-h-11 cursor-pointer rounded-sm text-right outline-none hover:underline hover:decoration-border hover:underline-offset-4 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-0"
     >
       {content}
     </button>

@@ -8,7 +8,7 @@ import { t } from "@/lib/i18n"
 
 // One look for both controls, at the height of the group tabs beside them.
 const FIELD =
-  "h-10 rounded-lg border bg-card text-base sm:h-[34px] outline-none transition-colors hover:border-ring focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-xs"
+  "h-11 rounded-lg border bg-card text-base sm:h-[34px] outline-none transition-colors hover:border-ring focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-xs"
 
 /**
  * Search and order, at the end of the row the group tabs are on. Deliberately
@@ -79,7 +79,7 @@ export function Toolbar({ query, sort, view, ping = true, onQuery, onSort, onVie
               onQuery("")
               inputRef.current?.focus()
             }}
-            className="absolute top-1/2 right-1.5 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-sm text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="absolute top-1/2 right-1.5 inline-flex size-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-sm text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground sm:size-5"
           >
             ×
           </button>

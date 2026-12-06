@@ -17,7 +17,7 @@ import { mediaQuery, pageHidden } from "@/lib/browser"
 import { loadSiteConfigsOnce, verifyTurnstileToken, type SiteConfigEntry } from "@/lib/cfsmApi"
 import { getAdminEntryUrl, getApiBases } from "@/lib/cfsmConfig"
 import { t, tk, useLanguage, type Lang } from "@/lib/i18n"
-import type { MappedHistory } from "@/lib/cfsmAdapter"
+import type { HistoryResponse } from "../../shared/types.ts"
 import {
   clearLocalPrefs,
   DEFAULTS,
@@ -92,8 +92,9 @@ export interface PortInitial {
   config: SiteConfig
   nodes: Node[]
   route: { id: string | null; tab: DetailTab }
-  history?: MappedHistory
+  history?: HistoryResponse
   hours?: number
+  error?: string
   now: number
   lang: Lang
 }
@@ -274,6 +275,7 @@ function useTheme(mode: Config["color_mode"] | null) {
     setRemembered(stored("glyphscape:mode"))
   }, [])
   useEffect(() => {
+    if (document.documentElement.classList.contains("dark") === dark) return
     void import("@/lib/palette").then(({ applyPalette }) => applyPalette(dark))
   }, [dark])
   useEffect(() => {
@@ -351,17 +353,6 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
   useEffect(() => {
     if (initial) setConfig(hydrateConfig(initial.config))
     else void initConfigs()
-    const runIdle = () => {
-      void loadDetail()
-      void import("@/lib/pond").then(({ preloadPond }) => preloadPond())
-      void import("@/lib/realm").then(({ preloadRealm }) => preloadRealm())
-    }
-    if (typeof requestIdleCallback === "function") {
-      const id = requestIdleCallback(runIdle, { timeout: 1500 })
-      return () => cancelIdleCallback(id)
-    }
-    const timer = setTimeout(runIdle, 600)
-    return () => clearTimeout(timer)
   }, [initConfigs])
 
   const primaryConfig: SiteConfig | null = useMemo(
@@ -417,6 +408,7 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
 
   const [dark, themeChoice, pickTheme] = useTheme(config.color_mode)
   const [shown, setShown] = useState(true)
+  const [scenePaused, setScenePaused] = useState(false)
   const [pickedScene, setPickedScene] = useState<string | null>(null)
   const [siteScene, setSiteScene] = useState<string | null>(null)
   const [sceneMounted, setSceneMounted] = useState(false)
@@ -468,8 +460,10 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
 
   const sceneSeen = useRef(false)
   useEffect(() => {
+    const wraith = activeScene === "wraith"
+    if (document.documentElement.classList.contains("wraith") === wraith) return
     void import("@/lib/palette").then(({ applyScene }) => {
-      applyScene(activeScene === "wraith", sceneSeen.current)
+      applyScene(wraith, sceneSeen.current)
       sceneSeen.current = true
     })
   }, [activeScene])
@@ -486,7 +480,7 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
     [customLogoHref, sceneIconHref, hasCustomLogo],
   )
 
-  const rates = useRates(!configLoading && config.live_rates)
+  const rates = useRates(!configLoading && config.live_rates && Boolean(nodes?.some((node) => node.price > 0)))
 
   // The most latency lines any card draws (after the probe filter). A number, so the
   // 1 s WS refresh of `nodes` leaves the ping settings below alone unless it moves.
@@ -598,6 +592,16 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
 
   const headRef = useRef<HTMLDivElement>(null)
 
+  if (initial?.error) {
+    return (
+      <div className="relative isolate grid min-h-svh place-items-center p-6">
+        <EmptyState alert title={t("状态页加载失败")}>
+          {t(initial.error)}
+        </EmptyState>
+      </div>
+    )
+  }
+
   if (configLoading) {
     return (
       <div className="relative isolate grid min-h-svh place-items-center p-6 text-sm text-muted-foreground">
@@ -654,9 +658,9 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
         )}
 
         <div ref={headRef} className={cn("scene-band relative isolate", activeScene === "wraith" && "tall-scene")}>
-          {canFetchServers && sceneMounted && (
+          {canFetchServers && sceneMounted && activeScene !== "off" && (
             <Suspense fallback={null}>
-              <LazySceneStage hostRef={headRef} scene={activeScene} feed={config.pond_feed} fish={config.pond_fish} />
+              <LazySceneStage hostRef={headRef} scene={activeScene} feed={config.pond_feed} fish={config.pond_fish} paused={scenePaused} />
             </Suspense>
           )}
           <header className="relative z-20 mx-auto flex w-full max-w-[1320px] items-center gap-1 px-4 py-4 sm:px-6">
@@ -664,7 +668,7 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
               data-pond-avoid=""
               data-pond-dim="box"
               data-sky-dim=""
-              className="mr-auto flex min-w-0 items-center gap-2.5 font-semibold transition-opacity hover:opacity-70"
+              className="mr-auto flex min-h-11 min-w-0 items-center gap-2.5 font-semibold transition-opacity hover:opacity-70 sm:min-h-0"
               onClick={() => go(null)}
             >
               <img
@@ -678,14 +682,28 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
             <div data-pond-avoid="" data-pond-dim="box" data-sky-dim="" className="flex shrink-0 items-center gap-1">
               <a
                 href={adminUrl}
-                className="inline-flex h-10 items-center gap-1.5 rounded-full px-3 text-sm whitespace-nowrap sm:h-8 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                aria-label={authorized ? t("后台") : t("登录")}
+                className="inline-flex h-11 w-11 items-center justify-center gap-1.5 rounded-full px-3 text-sm whitespace-nowrap sm:w-auto sm:justify-start sm:px-3 sm:h-8 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
               >
                 <DoorIcon className="size-4" />
-                {authorized ? t("后台") : t("登录")}
+                <span className="hidden sm:inline">{authorized ? t("后台") : t("登录")}</span>
               </a>
               <span className="mx-1 h-4 w-px bg-border" aria-hidden />
               {config.pond && canFetchServers && (
                 <SceneMenu choice={shown ? scene : "off"} scene={scene} onPick={pickScene} />
+              )}
+              {activeScene !== "off" && (
+                <button
+                  type="button"
+                  data-pond-avoid=""
+                  data-sky-ignore=""
+                  aria-label={scenePaused ? t("继续场景") : t("暂停场景")}
+                  aria-pressed={scenePaused}
+                  onClick={() => setScenePaused((paused) => !paused)}
+                  className="inline-flex h-11 items-center rounded-full px-3 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground sm:h-8"
+                >
+                  {scenePaused ? t("继续") : t("暂停")}
+                </button>
               )}
               <ThemeMenu choice={themeChoice} onPick={pickTheme} />
               {canFetchServers && (
@@ -759,6 +777,8 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
                     <Suspense fallback={<Skeleton className="h-[34rem]" />}>
                       <Detail
                         node={selected}
+                        initialHistory={initial?.history}
+                        initialHours={initial?.hours}
                         allowLongHistory={authorized}
                         price={config.show_price}
                         rates={rates}

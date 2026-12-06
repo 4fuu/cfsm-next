@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 
-import { startPond, type Fish } from "@/lib/pond"
+import { setPondPaused, startPond, type Fish } from "@/lib/pond"
 
 /**
  * The koi pond behind the page. Mounted once, above the routes, so the fish
@@ -8,14 +8,17 @@ import { startPond, type Fish } from "@/lib/pond"
  * hidden from assistive technology, and it takes no pointer events itself -- the
  * pond listens on the window and decides what counts as a click on the water.
  */
-export function Pond({ feed, fish }: { feed: boolean; fish: Fish }) {
+export function Pond({ feed, fish, paused = false }: { feed: boolean; fish: Fish; paused?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null)
+  const pausedRef = useRef(paused)
+  pausedRef.current = paused
   const [mounted, setMounted] = useState(false)
   useEffect(() => setMounted(true), [])
   useEffect(() => {
     if (!mounted) return
-    return startPond(canvas.current!, { feed, fish })
+    return startPond(canvas.current!, { feed, fish, paused: pausedRef.current })
   }, [feed, fish, mounted])
+  useEffect(() => setPondPaused(paused), [paused])
   if (!mounted) return null
   return <canvas ref={canvas} className="pond" aria-hidden />
 }

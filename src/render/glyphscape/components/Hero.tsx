@@ -201,7 +201,10 @@ function Overview({ nodes, cost, rates, primary, peak, onOpen }: {
   const offline = nodes.filter((n) => !n.online && deployed(n))
   const add = (pick: (n: Node) => number) => nodes.reduce((total, n) => total + pick(n), 0)
   const history = throughput(nodes.map((n) => n.id))
-  const now = history.at(-1) ?? { rx: 0, tx: 0 }
+  const now = history.at(-1) ?? {
+    rx: online.reduce((total, node) => total + (node.metrics?.net_rx ?? 0), 0),
+    tx: online.reduce((total, node) => total + (node.metrics?.net_tx ?? 0), 0),
+  }
   const busiest = pickHeroPeak(online, peak)
 
   const spend = sum(nodes.flatMap((n) => {
@@ -241,7 +244,7 @@ function Overview({ nodes, cost, rates, primary, peak, onOpen }: {
               <button
                 type="button"
                 onClick={() => onOpen(busiest.node.id)}
-                className="min-w-0 max-w-[16rem] cursor-pointer truncate text-foreground underline-offset-4 hover:underline"
+                className="min-h-11 min-w-0 max-w-[16rem] cursor-pointer truncate text-foreground underline-offset-4 hover:underline sm:min-h-0"
                 data-tip={t("查看 {name} 详情", { name: busiest.node.name })}
               >
                 {busiest.node.name}
@@ -318,7 +321,7 @@ function Overview({ nodes, cost, rates, primary, peak, onOpen }: {
             <button
               type="button"
               onClick={() => onOpen(next.node.id)}
-              className="block max-w-full cursor-pointer truncate text-left underline-offset-4 hover:underline"
+              className="block min-h-11 max-w-full cursor-pointer truncate text-left underline-offset-4 hover:underline sm:min-h-0"
               data-tip={t("查看 {name} 详情", { name: next.node.name })}
             >
               {next.node.name}

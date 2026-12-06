@@ -19,6 +19,9 @@ describe("Geist Mono subset", () => {
   })
 
   it("keeps the subset and its OFL licence within the font budget", async () => {
+    const css = await readFile(join(theme, "base.css"), "utf8")
+    expect(css).toContain('url("/fonts/geist-mono-subset.woff2")')
+    expect(css).toContain("font-display: block")
     const font = await readFile(join(root, "public/fonts/geist-mono-subset.woff2"))
     expect(font.subarray(0, 4).toString("ascii")).toBe("wOF2")
     expect((await stat(join(root, "public/fonts/geist-mono-subset.woff2"))).size).toBeLessThan(40 * 1024)

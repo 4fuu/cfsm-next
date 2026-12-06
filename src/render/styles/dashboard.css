@@ -1,4 +1,4 @@
-@import "../glyphscape/index.css";
+@import "../glyphscape/base.css";
 
 @source "../glyphscape/App.tsx";
 @source "../glyphscape/components/AuthGates.tsx";
@@ -15,6 +15,7 @@
 @source "../glyphscape/components/RouteBadge.tsx";
 @source "../glyphscape/components/SceneStage.tsx";
 @source "../glyphscape/components/SettingsMenu.tsx";
+@source "../glyphscape/components/SettingsPanel.tsx";
 @source "../glyphscape/components/ThemeMenu.tsx";
 @source "../glyphscape/components/Tip.tsx";
 @source "../glyphscape/components/Toolbar.tsx";

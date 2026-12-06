@@ -173,6 +173,17 @@ export const TagIcon = memo(function TagIcon(p: Props) {
   )
 })
 
+/** Three sliders: display preferences. */
+export const SlidersIcon = memo(function SlidersIcon(p: Props) {
+  return (
+    <Icon {...p}>
+      <path d="M4 7h7M15 7h5M4 17h3M11 17h9" />
+      <circle cx="13" cy="7" r="2" />
+      <circle cx="9" cy="17" r="2" />
+    </Icon>
+  )
+})
+
 /** A lens. */
 export const SearchIcon = memo(function SearchIcon(p: Props) {
   return (

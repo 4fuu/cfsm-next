@@ -605,7 +605,7 @@ export function NodeDetail({
             <Fact label={t("延迟")} value={pingNow} />
           </Facts>
           {(showPrice || showExpire) && (
-            <Facts title={showPrice ? t("费用") : t("到期")}>
+            <Facts title={showPrice ? t("费用") : t("服务")}>
               <Fact
                 label={showPrice ? t("续费") : t("到期")}
                 value={renewal.map((part, i) => (
@@ -660,7 +660,7 @@ export function NodeDetail({
               aria-controls="node-tabpanel"
               tabIndex={tab === x.key ? 0 : -1}
               onClick={() => setTab(x.key)}
-              className={`-mb-px inline-flex min-h-9 items-center border-b-2 px-0.5 text-sm transition-colors sm:min-h-8 ${RING} ${
+              className={`-mb-px inline-flex min-h-11 items-center border-b-2 px-0.5 text-sm transition-colors sm:min-h-8 ${RING} ${
                 tab === x.key
                   ? "border-foreground font-medium text-foreground"
                   : "border-transparent text-muted-foreground hover:text-foreground"
@@ -679,7 +679,7 @@ export function NodeDetail({
                 type="button"
                 aria-pressed={hours === r.hours}
                 onClick={() => setPicked((all) => ({ ...all, [tab]: r.hours }))}
-                className={`inline-flex min-h-8 items-center justify-center rounded-full px-2.5 text-xs whitespace-nowrap transition-colors sm:min-h-6 ${RING} ${
+                className={`inline-flex min-h-11 items-center justify-center rounded-full px-2.5 text-xs whitespace-nowrap transition-colors sm:min-h-6 ${RING} ${
                   hours === r.hours
                     ? "bg-muted text-foreground ring-1 ring-border"
                     : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
@@ -697,7 +697,7 @@ export function NodeDetail({
               aria-checked={smooth}
               onClick={() => setSmooth((s) => !s)}
               data-tip={t("滤掉偶发的单点尖峰")}
-              className={`inline-flex min-h-8 items-center gap-2 rounded-md px-1 text-xs text-muted-foreground hover:text-foreground sm:min-h-6 ${RING}`}
+              className={`inline-flex min-h-11 items-center gap-2 rounded-md px-1 text-xs text-muted-foreground hover:text-foreground sm:min-h-6 ${RING}`}
             >
               <span
                 aria-hidden
@@ -740,7 +740,7 @@ export function NodeDetail({
                   <span>{t("读取历史数据失败：")}{t(failed)}</span>
                   <button
                     type="button"
-                    className={`rounded-md border px-2.5 py-1 text-xs text-foreground hover:bg-muted ${RING}`}
+                    className={`min-h-11 rounded-md border px-2.5 py-1 text-xs text-foreground hover:bg-muted sm:min-h-0 ${RING}`}
                     onClick={() => setAttempt((n) => n + 1)}
                   >
                     {t("重试")}
@@ -787,7 +787,7 @@ export function NodeDetail({
                               onClick={() =>
                                 setHiddenProbes((h) => (shown ? [...h, s.id] : h.filter((id) => id !== s.id)))
                               }
-                              className={`inline-flex min-h-9 items-center gap-1.5 rounded-md border px-2 text-xs transition-opacity sm:min-h-7 ${RING} ${
+                              className={`inline-flex min-h-11 items-center gap-1.5 rounded-md border px-2 text-xs transition-opacity sm:min-h-7 ${RING} ${
                                 shown ? "" : "opacity-40"
                               }`}
                             >

@@ -1,6 +1,5 @@
-import type { HistoryMetricRow } from './glyphscape/types/cfsm.ts'
 import type { Lang } from './glyphscape/lib/i18n.ts'
-import type { LiveServer } from '../shared/types.ts'
+import type { HistoryResponse, LiveServer } from '../shared/types.ts'
 
 export interface DocumentRoute {
   id: string | null
@@ -11,9 +10,11 @@ export interface HydrationState {
   config: import('./glyphscape/types/cfsm.ts').SiteConfig
   servers: LiveServer[]
   route: DocumentRoute
-  history?: { hours: number; rows: HistoryMetricRow[] }
+  history?: HistoryResponse
+  error?: string
   now: number
   lang: Lang
+  locale?: Record<string, string>
 }
 
 export interface DocumentOptions {
@@ -49,9 +50,45 @@ export function documentLang(lang: Lang): string {
   return lang === 'zh' ? 'zh-CN' : lang
 }
 
-export function renderDocument({ html, state, css, title, scriptPath = '/assets/app.js' }: DocumentOptions): string {
-  const theme = state.config.theme_options.color_mode ?? 'auto'
-  const initial = escapeJson(state)
+interface ShellOptions {
+  html: string
+  lang: Lang
+  theme: string
+  title: string
+  css: string
+  favicon?: string
+  scriptPath: string
+  initialScript: string
+}
+
+function renderShell({ html, lang, theme, title, css, favicon, scriptPath, initialScript }: ShellOptions): string {
   const script = escapeHtml(scriptPath)
-  return `<!doctype html><html lang="${documentLang(state.lang)}" data-theme="${escapeHtml(theme)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apiBase" content=""><title>${escapeHtml(title)}</title>${state.config.favicon ? `<link rel="icon" href="${escapeHtml(state.config.favicon)}">` : ''}<script>try{var r=document.documentElement,t=localStorage.getItem("theme"),m=localStorage.getItem("glyphscape:mode"),d=t?t==="dark":m==="dark"||(m!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches);if(d)r.classList.add("dark")}catch{}</script><style>${css}</style></head><body><div id="root">${html}</div><script type="application/json" id="cfsm-initial">${initial}</script><script>requestAnimationFrame(()=>requestAnimationFrame(()=>{var s=document.createElement("script");s.type="module";s.src=${JSON.stringify(script)};document.head.append(s)}))</script></body></html>`
+  return `<!doctype html><html lang="${documentLang(lang)}" data-theme="${escapeHtml(theme)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apiBase" content=""><title>${escapeHtml(title)}</title><link rel="preload" href="/fonts/geist-mono-subset.woff2" as="font" type="font/woff2" crossorigin>${favicon ? `<link rel="icon" href="${escapeHtml(favicon)}">` : ''}<script>try{var r=document.documentElement,t=localStorage.getItem("theme"),m=localStorage.getItem("glyphscape:mode"),d=t?t==="dark":m==="dark"||(m!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches);if(d)r.classList.add("dark")}catch{}</script><style>${css}</style></head><body><div id="root">${html}</div>${initialScript}<script>requestAnimationFrame(()=>requestAnimationFrame(()=>{var s=document.createElement("script");s.type="module";s.src=${JSON.stringify(script)};document.head.append(s)}))</script></body></html>`
+}
+
+export function renderDocument({ html, state, css, title, scriptPath = '/assets/app.js' }: DocumentOptions): string {
+  return renderShell({
+    html,
+    lang: state.lang,
+    theme: state.config.theme_options.color_mode ?? 'auto',
+    title,
+    css,
+    favicon: state.config.favicon,
+    scriptPath,
+    initialScript: `<script type="application/json" id="cfsm-initial">${escapeJson(state)}</script>`,
+  })
+}
+
+export function renderAdminDocument({ html, state, css, title }: { html: string; state: unknown; css: string; title: string }): string {
+  const page = state as { lang: Lang; siteTitle: string; settings: { preferred_theme?: string; favicon?: string; theme_options?: { color_mode?: string } } }
+  return renderShell({
+    html,
+    lang: page.lang,
+    theme: page.settings.theme_options?.color_mode ?? page.settings.preferred_theme ?? 'auto',
+    title,
+    css,
+    favicon: page.settings.favicon,
+    scriptPath: '/assets/admin.js',
+    initialScript: `<script>window.__CFSM_STATE__=${escapeJson(state)}</script>`,
+  })
 }

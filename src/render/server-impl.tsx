@@ -1,8 +1,9 @@
 import { renderToStringAsync } from 'preact-render-to-string'
 
 import App, { type PortInitial } from './glyphscape/App.tsx'
-import { historyResponseToRows } from './glyphscape/lib/cfsmApi.ts'
-import { mapHistoryToGlyphscape, serverToNode } from './glyphscape/lib/cfsmAdapter.ts'
+import { maxProbeLines, preloadPingVariant } from './glyphscape/components/CardPing.tsx'
+import { NodeDetail } from './glyphscape/components/NodeDetail.tsx'
+import { serverToNode } from './glyphscape/lib/cfsmAdapter.ts'
 import { registerLocale, resolveLang, type Lang } from './glyphscape/lib/i18n.ts'
 import { liveServerToServer } from './glyphscape/lib/live.ts'
 import en from './glyphscape/locales/en.ts'
@@ -31,27 +32,29 @@ export interface StatusRenderOptions {
   lang: Lang
   route: DocumentRoute
   history?: HistoryResponse
+  error?: string
   css: string
 }
 
-export async function renderStatusPage({ config, servers, now, lang, route, history, css }: StatusRenderOptions): Promise<string> {
+export async function renderStatusPage({ config, servers, now, lang, route, history, error, css }: StatusRenderOptions): Promise<string> {
   const nodes = servers.map((live) => {
     const server = liveServerToServer(live)
     return serverToNode(server, config, config.site_title, now)
   })
   const selected = route.id === null ? undefined : nodes.find((node) => node.id === route.id || node.rawId === route.id)
-  let rows: HistoryMetricRow[] | undefined
-  let mappedHistory: PortInitial['history']
-  if (history && selected) {
-    rows = historyResponseToRows(history)
-    mappedHistory = mapHistoryToGlyphscape(rows, selected, config)
-  }
+  const themeOptions = config.theme_options
+  const emptyPingMode = !themeOptions.empty_ping_mode || themeOptions.empty_ping_mode === 'auto'
+    ? (maxProbeLines(nodes, themeOptions.ping_probes ?? '') > 0 ? 'info' : 'compact')
+    : themeOptions.empty_ping_mode
+  await preloadPingVariant(themeOptions.ping_style ?? 'blocks', emptyPingMode)
+  const initialHistory = history && selected && history.id === selected.rawId ? history : undefined
   const initial: PortInitial = {
     config,
     nodes,
     route,
-    history: mappedHistory,
-    hours: history?.hours,
+    history: initialHistory,
+    hours: initialHistory?.hours,
+    error,
     now,
     lang,
   }
@@ -59,12 +62,14 @@ export async function renderStatusPage({ config, servers, now, lang, route, hist
     config,
     servers,
     route,
-    ...(history && rows ? { history: { hours: history.hours, rows } } : {}),
+    ...(initialHistory ? { history: initialHistory } : {}),
+    ...(error ? { error } : {}),
     now,
     lang,
+    ...(lang === 'en' ? { locale: en } : lang === 'zh-TW' ? { locale: zhTW } : {}),
   }
-  const html = await renderToStringAsync(<App initial={initial} />)
+  const html = await renderToStringAsync(<App initial={initial} DetailComponent={NodeDetail} />)
   const title = selected ? `${selected.name} · ${config.site_title || 'CF Server Monitor'}` : config.site_title || 'CF Server Monitor'
-  return renderDocument({ html, state, css, title })
+  return renderDocument({ html, state, css, title, scriptPath: route.id ? '/assets/detail.js' : '/assets/app.js' })
 }
 

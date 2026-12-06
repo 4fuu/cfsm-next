@@ -4,6 +4,7 @@
 export type Sky = {
   /** Re-reads the boxes the ghosts keep clear of (`[data-sky-avoid]`). */
   measure(): void
+  setPaused(paused: boolean): void
   /** Draws a frame at once. */
   redraw(): void
   /** With a duration (ms) the scene blends to the new palette while the ghosts keep moving. */
@@ -20,4 +21,5 @@ export function mount(canvas: HTMLCanvasElement, opts?: {
   fps?: number
   /** Highest device pixel ratio drawn at (default 2), or a function read on each resize. */
   maxDpr?: number | (() => number)
+  paused?: boolean
 }): Sky

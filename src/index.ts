@@ -1,14 +1,16 @@
 import { Hub } from './hub.ts';
-import { authorizeDataRequest, checkAuth } from './auth.ts';
+import { AUTH_COOKIE_NAME, authorizeDataRequest, checkAuth } from './auth.ts';
 import { handleAdminAPI, handleThemeOptions } from './admin.ts';
 import { getServer, loadHistory } from './history.ts';
 import { runNotificationChecks } from './notify.ts';
 import { cachePage, isFreshPage, matchPage } from './cache.ts';
-import { loadSettings, siteConfigFromSettings, sysConfigFromSettings } from './settings.ts';
+import { DEFAULT_SETTINGS, loadSettings, sanitizeAdminSettings, siteConfigFromSettings, sysConfigFromSettings } from './settings.ts';
 import type { SettingsValues } from './ingest.ts';
 import { HISTORY_RANGES } from './shared/types.ts';
 import type { HistoryPoint, LiveServer, ServerStats, ServersResponse, SiteConfig } from './shared/types.ts';
 import { renderStatusPage, requestedLang } from './render/server.js';
+import { renderAdminPage } from './render/admin-server.js';
+import { buildAdminPageState } from './render/admin-state.js';
 
 export { Hub };
 
@@ -38,11 +40,6 @@ function html(body: string, status = 200, cacheControl = 'public, max-age=5, sta
 function placeholder(servers: LiveServer[], title = 'Servers'): string {
   const cards = servers.map(server => `<section><h2>${escapeHtml(server.name)}</h2><pre>${escapeHtml(JSON.stringify(server, null, 2))}</pre></section>`).join('');
   return `<h1>${escapeHtml(title)}</h1>${cards || '<section>No servers configured.</section>'}`;
-}
-
-function adminPage(authenticated: boolean): string {
-  if (authenticated) return '<h1>Admin</h1><section><p>The admin JSON API is ready at <code>/admin/api</code>.</p></section>';
-  return `<h1>Admin login</h1><section><form id="login"><label>Username <input name="username" autocomplete="username" required></label><label>Password <input name="password" type="password" autocomplete="current-password" required></label><button type="submit">Login</button><p id="status" role="status"></p></form></section><script>document.getElementById('login').addEventListener('submit',async event=>{event.preventDefault();const form=event.currentTarget;const body=JSON.stringify({action:'login',username:form.username.value,password:form.password.value});const response=await fetch('/admin/api',{method:'POST',headers:{'content-type':'application/json'},body});const result=await response.json();document.getElementById('status').textContent=response.ok?'Logged in':result.error||'Login failed';if(response.ok)location.reload();});</script>`;
 }
 
 async function hubServers(env: Env): Promise<LiveServer[]> {
@@ -106,7 +103,7 @@ function dataCache(settings: SettingsValues, authorized: boolean): string {
 }
 
 const cssCache = new Map<string, Promise<string>>();
-function pageCss(env: Env, route: 'dashboard' | 'detail'): Promise<string> {
+function pageCss(env: Env, route: 'dashboard' | 'detail' | 'admin'): Promise<string> {
   let pending = cssCache.get(route);
   if (!pending) {
     pending = env.ASSETS.fetch(new Request(`https://assets.invalid/assets/${route}.css`))
@@ -124,7 +121,19 @@ async function renderPage(request: Request, env: Env, ctx: ExecutionContext): Pr
   const url = new URL(request.url);
   const id = env.HUB.idFromName('global');
   const response = await env.HUB.get(id).fetch(new Request('https://hub/page'));
-  if (!response.ok) return html('<h1>Status temporarily unavailable</h1>', 503, 'no-store');
+  if (!response.ok) {
+    const config = siteConfigFromSettings(DEFAULT_SETTINGS, false, false, null);
+    const css = await pageCss(env, url.pathname.startsWith('/s/') ? 'detail' : 'dashboard');
+    return new Response(await renderStatusPage({
+      config,
+      servers: [],
+      now: Date.now(),
+      lang: requestedLang(request, config.default_language),
+      route: { id: null, tab: 'resources' },
+      error: '无法连接到 CF-Server-Monitor 后端',
+      css,
+    }), { status: 503, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+  }
   const data = await response.json<{ servers: LiveServer[]; settings: SettingsValues }>();
   const config = siteConfigFromSettings(data.settings, false, false, null);
   const access = await authorizeDataRequest(request, env, data.settings);
@@ -146,6 +155,7 @@ async function renderPage(request: Request, env: Env, ctx: ExecutionContext): Pr
   if (!access.authorized) servers = servers.filter(server => server.is_hidden !== '1');
   let route: { id: string | null; tab: 'resources' | 'latency' } = { id: null, tab: 'resources' };
   let history: Awaited<ReturnType<typeof loadHistory>> | undefined;
+  let notFound = false;
   if (url.pathname.startsWith('/s/')) {
     const serverId = decodeURIComponent(url.pathname.slice(3));
     const server = servers.find(item => item.id === serverId);
@@ -157,21 +167,23 @@ async function renderPage(request: Request, env: Env, ctx: ExecutionContext): Pr
       const now = Date.now();
       const open = await hubOpenPoints(env, serverId, now - hours * 3_600_000, now);
       history = await loadHistory(env, { id: serverId, hours, now, open });
+    } else {
+      notFound = true;
     }
   }
   const publicConfig = siteConfigFromSettings(data.settings, access.authorized, access.verified, access.turnstileVerified);
   const page = new Response(await renderStatusPage({ config: publicConfig, servers, now: Date.now(), lang, route, history, css }), {
-    status: 200,
+    status: notFound ? 404 : 200,
     headers: {
       'content-type': 'text/html; charset=utf-8',
-      'cache-control': data.settings.is_public === 'true' && !access.authorized ? 'public, max-age=5, stale-while-revalidate=30' : 'no-store',
+      'cache-control': notFound ? 'no-store' : data.settings.is_public === 'true' && !access.authorized ? 'public, max-age=5, stale-while-revalidate=30' : 'no-store',
       'x-cfsm-lang': lang,
       'x-cfsm-default-language': String(publicConfig.default_language ?? 'auto'),
     },
   });
   page.headers.set('x-cache', 'MISS');
   page.headers.set('x-cfsm-render-ms', (performance.now() - started).toFixed(2));
-  if (env.PAGE_CACHE !== 'false' && data.settings.is_public === 'true' && !access.authorized && !url.searchParams.has('lang') && !url.searchParams.has('language')) ctx.waitUntil(cachePage(request.url, page));
+  if (!notFound && env.PAGE_CACHE !== 'false' && data.settings.is_public === 'true' && !access.authorized && !url.searchParams.has('lang') && !url.searchParams.has('language')) ctx.waitUntil(cachePage(request.url, page));
   return page;
 }
 
@@ -227,7 +239,40 @@ export default {
 
     if (url.pathname === '/admin') {
       const authenticated = await checkAuth(request, env, settings);
-      return html(adminPage(authenticated), 200, 'no-store');
+      const expired = !authenticated && (request.headers.get('cookie') ?? '').split(';').some((part) => part.trim().startsWith(`${AUTH_COOKIE_NAME}=`));
+      const now = Date.now();
+      let servers: LiveServer[] = [];
+      let notice: string | null = null;
+      if (authenticated) {
+        try {
+          servers = await hubServers(env);
+        } catch {
+          notice = 'Status temporarily unavailable';
+        }
+      }
+      const state = buildAdminPageState({
+        settings: authenticated ? sanitizeAdminSettings(settings) : settings,
+        servers,
+        authenticated,
+        expired,
+        lang: requestedLang(request, settings.default_language),
+        host: url.host,
+        now,
+        apiSecret: authenticated ? env.API_SECRET : undefined,
+        version: siteConfigFromSettings(settings, authenticated, false, null).version,
+        section: url.searchParams.get('section'),
+        screen: url.searchParams.get('screen'),
+        edit: url.searchParams.get('edit'),
+        error: url.searchParams.get('error'),
+        notice: notice ?? url.searchParams.get('notice'),
+        confirm: url.searchParams.get('confirm'),
+        ids: url.searchParams.get('ids'),
+      });
+      const css = await pageCss(env, 'admin');
+      return new Response(await renderAdminPage(state, css), {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+      });
     }
 
     if (url.pathname === '/api/config') {

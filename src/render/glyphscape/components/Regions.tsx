@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState, useSyncExternalStore } from "react"
+import { lazy, Suspense, useEffect, useMemo, useState, useSyncExternalStore } from "react"
 
 import { Flag } from "@/components/Flag"
 import type { Marker } from "@/components/Globe"
@@ -8,14 +8,8 @@ import { countryName, placeOf } from "@/lib/countries"
 import { cn } from "@/lib/utils"
 import { t } from "@/lib/i18n"
 
-/**
- * The globe, and the land it draws, in a file of their own: 21 kB the first
- * paint does not wait on. Fetched as soon as this module runs, alongside the
- * page's own first render, so it is usually there before the summary is; until
- * then an empty square of the globe's own size holds its place.
- */
-const globeFile = import("@/components/Globe")
-const Globe = lazy(() => globeFile.then((m) => ({ default: m.Globe })))
+/** The globe and its land load after the first paint; the square holds its place. */
+const Globe = lazy(() => import("@/components/Globe").then((module) => ({ default: module.Globe })))
 const GLOBE_BOX = "mx-auto aspect-square w-full max-w-[9.5rem] sm:max-w-[17rem] lg:max-w-[19rem]"
 
 /** How many countries are listed before the rest fold behind a count. */
@@ -46,7 +40,12 @@ export function Regions({ nodes, selected, onPick }: {
   onPick: (code: string | null) => void
 }) {
   const [all, setAll] = useState(false)
+  const [globeReady, setGlobeReady] = useState(false)
   const phone = useNarrow()
+  useEffect(() => {
+    const timer = setTimeout(() => setGlobeReady(true), 1500)
+    return () => clearTimeout(timer)
+  }, [])
 
   const regions = useMemo(() => {
     const by = new Map<string, { code: string; count: number; online: number }>()
@@ -79,13 +78,17 @@ export function Regions({ nodes, selected, onPick }: {
   const fold = !all && regions.length > SHOWN + 1
   const listed = fold ? regions.filter((r, i) => i < SHOWN || r.code === selected) : regions
   const chip =
-    "inline-flex h-9 items-center gap-1.5 rounded-full border sm:h-7 bg-card px-2.5 text-xs shadow-xs transition-colors outline-none hover:border-ring focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+    "inline-flex h-11 items-center gap-1.5 rounded-full border sm:h-7 bg-card px-2.5 text-xs shadow-xs transition-colors outline-none hover:border-ring focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
 
   return (
     <div data-pond-avoid="" data-sky-ignore="" className="flex min-w-0 flex-col items-center gap-3 sm:gap-4 lg:w-[28.5rem]">
-      <Suspense fallback={<div className={GLOBE_BOX} aria-hidden />}>
-        <Globe markers={markers} selected={selected} onPick={onPick} />
-      </Suspense>
+      {globeReady ? (
+        <Suspense fallback={<div className={GLOBE_BOX} aria-hidden />}>
+          <Globe markers={markers} selected={selected} onPick={onPick} />
+        </Suspense>
+      ) : (
+        <div className={GLOBE_BOX} aria-hidden />
+      )}
       {regions.length > 0 && (
         // Below sm, one row that scrolls sideways (bleeding to the screen's
         // edges, so a chip cut off there says there are more), rather than

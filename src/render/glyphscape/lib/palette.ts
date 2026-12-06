@@ -1,6 +1,10 @@
-import { setPondTheme, stir } from "@/lib/pond"
-import { setRealmTheme } from "@/lib/realm"
 import { hush } from "@/lib/still"
+
+function syncSceneThemes(dark: boolean, duration = 0) {
+  if (!document.querySelector("canvas.pond, canvas.realm")) return
+  void import("@/lib/pond").then(({ setPondTheme }) => setPondTheme(dark, duration))
+  void import("@/lib/realm").then(({ setRealmTheme }) => setRealmTheme(dark, duration))
+}
 
 /**
  * The page's palette, and how it changes: the page switches at once under a
@@ -68,13 +72,11 @@ export function applyPalette(dark: boolean, animate = false) {
   const blend = animate && !motionReduced().matches
   const toggle = () => root().classList.toggle("dark", dark)
   // The snapshot fades on its own; the scenes then switch at once beneath it.
-  if (blend && crossFade(() => {
-    setPondTheme(dark, 0)
-    setRealmTheme(dark, 0)
-    toggle()
-  })) return
-  setPondTheme(dark, blend ? FADE : 0)
-  setRealmTheme(dark, blend ? FADE : 0)
+  if (blend && crossFade(toggle)) {
+    syncSceneThemes(dark)
+    return
+  }
+  syncSceneThemes(dark, blend ? FADE : 0)
   if (!blend) {
     // At once: every transition held, so nothing fades on its own.
     atOnce(toggle)
@@ -116,5 +118,7 @@ export function transitionPalette(dark: boolean, at: Point | undefined, update: 
   // The blend first: the page then re-renders into a palette already on its way.
   applyPalette(dark, true)
   update()
-  if (at && !motionReduced().matches) stir(at)
+  if (at && !motionReduced().matches) {
+    void import("@/lib/pond").then(({ stir }) => stir(at))
+  }
 }

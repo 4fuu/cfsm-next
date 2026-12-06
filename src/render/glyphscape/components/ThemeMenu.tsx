@@ -19,7 +19,7 @@ const SCENES = [
 
 // A round icon button in the header, the menu's choice in force drawn on it.
 const ICON_BUTTON =
-  "inline-flex size-10 items-center sm:size-8 justify-center rounded-full text-muted-foreground transition-colors outline-none hover:bg-secondary hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+  "inline-flex size-11 items-center sm:size-8 justify-center rounded-full text-muted-foreground transition-colors outline-none hover:bg-secondary hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
 
 /**
  * The visitor's palette: light, dark, or whatever the system is set to. A

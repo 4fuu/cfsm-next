@@ -44,7 +44,7 @@ export const DEFAULTS: Config = {
   empty_ping_mode: 'auto',
   ping_layout: 'rows',
   hero_peak: 'cpu',
-  pond: true,
+  pond: false,
   scene: 'pond',
   pond_feed: true,
   pond_fish: 'auto'

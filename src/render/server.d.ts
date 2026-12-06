@@ -10,6 +10,7 @@ export interface StatusRenderOptions {
   lang: RenderLang
   route: { id: string | null; tab: 'resources' | 'latency' }
   history?: HistoryResponse
+  error?: string
   css: string
 }
 
