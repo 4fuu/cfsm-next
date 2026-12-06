@@ -253,6 +253,29 @@ must all still work.
   `notification_timezone`, `resource_alert_rules`, `traffic_alert_threshold`,
   `expire_reminder`, `expire_notification_time`.
 
+## Code budget
+
+The user asked for at least half the code of the original, with the same features and the
+same requirements. The original is 69,856 lines of source: hub `src/` 38,651, theme `src/`
+18,949, agent Go 12,256 (tests and install scripts excluded).
+
+The rewrite's total is capped at **35,000 lines** across `src/`, `agent/`, `scripts/`, and
+`test/`. Generated data (`test/fixtures.ts`), lockfiles, and `docs/` do not count.
+Vendored code that ships counts, including the ASCII scenes.
+
+| Area | Owner | Cap |
+|---|---|---|
+| Worker, Hub, ingest, auth, settings, notify, admin, routes | backend | 6,000 |
+| History engine `src/storage/`, `src/history.ts`, `scripts/migrate.mjs` | history | 3,500 |
+| `src/render/` including vendored scenes and globe, islands, admin console | frontend | 12,000 |
+| `agent/` | agent | 6,000 |
+| `scripts/` | performance | 3,000 |
+| `test/`, excluding fixtures | all | 4,000 |
+
+Each thread reports its own count with `find <dirs> -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.mjs' -o -name '*.css' -o -name '*.go' -o -name '*.sh' \) | xargs wc -l | tail -1`.
+A thread that would exceed its cap says so in its report, with what it would cut, instead
+of shipping over budget.
+
 ## Conventions
 
 - TypeScript strict mode. No `any` in exported signatures.
