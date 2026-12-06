@@ -1,6 +1,7 @@
 import type { HistoryPoint, HistoryResponse, Sample } from '../shared/types.ts';
 import { DAY_MS, HOUR_MS, chunkKey, decodeChunk, decodeRollupChunk, monthKey, sampleFromRecord, utcDayStart } from './codec.ts';
 import { createHistorySchema } from './d1.ts';
+import { downsample } from './rollup.ts';
 import { planHistory, queryHistory as queryPlannedHistory } from './tiers.ts';
 import type { Span, TierSegment } from './tiers.ts';
 import { HistoryWriter as ChunkHistoryWriter, sampleHistoryPoint } from './writer.ts';
@@ -68,10 +69,14 @@ async function loadRaw(env: HistoryEnv, id: string, segment: TierSegment, open: 
   return points;
 }
 
-async function loadFiveMinute(env: HistoryEnv, id: string, segment: TierSegment): Promise<HistoryPoint[]> {
+async function loadFiveMinute(env: HistoryEnv, id: string, segment: TierSegment, open: HistoryPoint[], now: number): Promise<HistoryPoint[]> {
   const rows = await env.DB.prepare("SELECT data FROM rollup_chunks WHERE server_id = ? AND resolution = '5m' AND chunk_ts >= ? AND chunk_ts <= ? ORDER BY chunk_ts")
     .bind(id, utcDayStart(segment.from), segment.to).all<{ data: ArrayBuffer }>();
-  return rows.results.flatMap((row) => decodeRollupChunk(row.data));
+  const points = rows.results.flatMap((row) => decodeRollupChunk(row.data));
+  const currentHour = Math.floor(now / HOUR_MS) * HOUR_MS;
+  const openPoints = open.filter((point) => point.ts >= currentHour && point.ts >= segment.from && point.ts <= segment.to);
+  points.push(...downsample(openPoints, 300_000));
+  return points;
 }
 
 async function loadHourly(env: HistoryEnv, id: string, segment: TierSegment, open: HistoryPoint[], now: number): Promise<HistoryPoint[]> {
@@ -105,20 +110,21 @@ export async function queryHistory(env: HistoryEnv, query: HistoryQuery): Promis
   fiveYearsAgo.setUTCFullYear(fiveYearsAgo.getUTCFullYear() - 5);
   const openFrom = Math.floor(query.now / HOUR_MS) * HOUR_MS;
   const rawSpan = raw ? { ...raw, to: query.open?.length ? Math.max(raw.to, query.now) : raw.to } : query.open?.length ? { from: openFrom, to: query.now } : undefined;
+  const fiveMinuteSpan = fiveMinute ? { ...fiveMinute, to: query.open?.length ? Math.max(fiveMinute.to, query.now) : fiveMinute.to } : query.open?.length ? { from: openFrom, to: query.now } : undefined;
   const plan = planHistory({
     id: query.id,
     hours: query.hours,
     now: query.now,
     availability: {
       raw: rawSpan ? [rawSpan] : [],
-      '5m': fiveMinute ? [fiveMinute] : [],
+      '5m': fiveMinuteSpan ? [fiveMinuteSpan] : [],
       '1h': query.hours > 8_760 ? [{ from: utcDayStart(fiveYearsAgo.getTime()), to: query.now }] : [],
     },
   });
   const open = query.open ?? [];
   return queryPlannedHistory(plan, (segment) => {
     if (segment.resolution === 'raw') return loadRaw(env, query.id, segment, open, query.now);
-    if (segment.resolution === '5m') return loadFiveMinute(env, query.id, segment);
+    if (segment.resolution === '5m') return loadFiveMinute(env, query.id, segment, open, query.now);
     return loadHourly(env, query.id, segment, open, query.now);
   });
 }

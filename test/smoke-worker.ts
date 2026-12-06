@@ -3,25 +3,21 @@ import { HISTORY_RANGES } from '../src/shared/types.ts';
 import {
   DAY_MS,
   HOUR_MS,
-  HistoryWriter,
   chunkKey,
   createHistorySchema,
   createRollupReducer,
-  decodeChunk,
-  decodeRollupChunk,
   downsample,
   encodeChunk,
   encodeRollupChunk,
   monthKey,
-  planHistory,
-  queryHistory,
-  sampleFromRecord,
   sampleRecord,
   utcDayStart,
   writeRollupChunks,
   writeSampleChunks,
 } from '../src/storage/index.ts';
-import type { HistoryWriterEnv, RollupChunkRow, SampleChunkRow, TierSegment } from '../src/storage/index.ts';
+import { createHistoryWriter, queryHistory } from '../src/storage/api.ts';
+import type { HistoryEnv, HistoryWriter } from '../src/storage/api.ts';
+import type { RollupChunkRow, SampleChunkRow } from '../src/storage/index.ts';
 
 const SMOKE_NOW = Date.UTC(2026, 11, 6, 12, 30);
 const SMOKE_SERVER = 'smoke-server';
@@ -34,11 +30,8 @@ function fiveYearsAgo(now: number): number {
   return utcDayStart(date.getTime());
 }
 
-function getWriter(env: HistoryWriterEnv): HistoryWriter {
-  if (!writer) {
-    writer = new HistoryWriter(env);
-    writer.trackServers([SMOKE_SERVER]);
-  }
+function getWriter(env: HistoryEnv): HistoryWriter {
+  if (!writer) writer = createHistoryWriter(env);
   return writer;
 }
 
@@ -74,25 +67,14 @@ function sampleAt(ts: number): Sample {
   };
 }
 
-function samplePoint(sample: Sample): HistoryPoint {
-  const record = sampleRecord(sample);
-  const point: HistoryPoint = { ts: sample.ts, n: 1 };
-  for (const key of ['cpu', 'ram_used', 'swap_used', 'disk_used', 'net_in_speed', 'net_out_speed', 'net_rx', 'net_tx', 'disk_read_bps', 'disk_write_bps', 'disk_read_iops', 'disk_write_iops', 'disk_await_ms', 'disk_util', 'processes', 'tcp_conn', 'udp_conn'] as const) {
-    const value = record[key];
-    if (typeof value === 'number') point[key] = value;
-  }
-  if (typeof record.load_avg === 'string') point.load_avg = record.load_avg;
-  for (const key of ['ct', 'cu', 'cm', 'bd', 'node_1', 'node_2', 'node_3', 'node_4'] as const) {
-    const ping = record[`ping_${key}`];
-    const loss = record[`loss_${key}`];
-    if (ping === null || (typeof ping === 'number' && ping >= 0)) point[`ping_${key}`] = ping;
-    if (loss === null || (typeof loss === 'number' && loss >= 0)) point[`loss_${key}`] = loss;
-  }
-  return point;
-}
-
-async function seed(env: HistoryWriterEnv): Promise<Record<string, number>> {
+async function seed(env: HistoryEnv): Promise<Record<string, number>> {
   await createHistorySchema(env.DB);
+  let cursor: string | undefined;
+  do {
+    const existing = await env.HISTORY.list({ prefix: 'hist/', cursor });
+    for (const object of existing.objects) await env.HISTORY.delete(object.key);
+    cursor = existing.truncated ? existing.cursor : undefined;
+  } while (cursor);
   const start = SMOKE_NOW - YEAR_MS;
   const currentDay = utcDayStart(SMOKE_NOW);
   const currentHour = Math.floor(SMOKE_NOW / HOUR_MS) * HOUR_MS;
@@ -116,7 +98,7 @@ async function seed(env: HistoryWriterEnv): Promise<Record<string, number>> {
   for (let ts = start; ts < SMOKE_NOW; ts += 60_000) {
     const sample = sampleAt(ts);
     if (ts >= currentHour) {
-      await getWriter(env).append(SMOKE_SERVER, [sample]);
+      getWriter(env).append(SMOKE_SERVER, [sample]);
       continue;
     }
     if (ts >= SMOKE_NOW - 48 * HOUR_MS) {
@@ -176,41 +158,8 @@ async function seed(env: HistoryWriterEnv): Promise<Record<string, number>> {
   return { sampleChunks: sampleRows.length, rollupChunks: rollupRows.length, dailyObjects: dailyHours.size, monthlyObjects: monthly.size };
 }
 
-async function loadSegment(env: HistoryWriterEnv, segment: TierSegment): Promise<HistoryPoint[]> {
-  if (segment.resolution === 'raw') {
-    const firstHour = Math.floor(segment.from / HOUR_MS) * HOUR_MS;
-    const rows = await env.DB.prepare('SELECT data FROM sample_chunks WHERE server_id = ? AND chunk_ts >= ? AND chunk_ts <= ? ORDER BY chunk_ts').bind(SMOKE_SERVER, firstHour, segment.to).all<{ data: ArrayBuffer }>();
-    const points = rows.results.flatMap((row) => decodeChunk('samples', row.data).map(sampleFromRecord).map(samplePoint));
-    const openHour = Math.floor(SMOKE_NOW / HOUR_MS) * HOUR_MS;
-    if (segment.to >= openHour) points.push(...await getWriter(env).readOpen(SMOKE_SERVER, Math.max(segment.from, openHour), Math.min(segment.to, SMOKE_NOW), 'raw'));
-    return points;
-  }
-  if (segment.resolution === '5m') {
-    const firstDay = utcDayStart(segment.from);
-    const rows = await env.DB.prepare("SELECT data FROM rollup_chunks WHERE server_id = ? AND resolution = '5m' AND chunk_ts >= ? AND chunk_ts <= ? ORDER BY chunk_ts").bind(SMOKE_SERVER, firstDay, segment.to).all<{ data: ArrayBuffer }>();
-    return rows.results.flatMap((row) => decodeRollupChunk(row.data));
-  }
-  const points: HistoryPoint[] = [];
-  const firstMonth = Date.UTC(new Date(segment.from).getUTCFullYear(), new Date(segment.from).getUTCMonth(), 1);
-  const lastMonth = Date.UTC(new Date(segment.to).getUTCFullYear(), new Date(segment.to).getUTCMonth(), 1);
-  for (let month = firstMonth; month <= lastMonth; month += 28 * DAY_MS) {
-    const date = new Date(month);
-    const normalized = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
-    const object = await env.HISTORY.get(monthKey(SMOKE_SERVER, normalized));
-    if (object) {
-      points.push(...decodeRollupChunk(await object.arrayBuffer()));
-      continue;
-    }
-    for (let day = normalized; day < Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1); day += DAY_MS) {
-      const daily = await env.HISTORY.get(chunkKey(SMOKE_SERVER, day));
-      if (daily) points.push(...decodeRollupChunk(await daily.arrayBuffer()));
-    }
-  }
-  return points;
-}
-
 export default {
-  async fetch(request: Request, env: HistoryWriterEnv): Promise<Response> {
+  async fetch(request: Request, env: HistoryEnv): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === '/healthz') return Response.json({ ok: true });
     if (url.pathname === '/smoke/schema' && request.method === 'POST') {
@@ -220,18 +169,14 @@ export default {
     if (url.pathname === '/smoke/seed' && request.method === 'POST') return Response.json({ ok: true, now: SMOKE_NOW, ...await seed(env) });
     if (url.pathname === '/smoke/history') {
       const hours = Number(url.searchParams.get('hours') ?? HISTORY_RANGES[0]!.hours);
-      const plan = planHistory({
+      const currentHour = Math.floor(SMOKE_NOW / HOUR_MS) * HOUR_MS;
+      const response = await queryHistory(env, {
         id: SMOKE_SERVER,
         hours,
         now: SMOKE_NOW,
-        availability: {
-          raw: [{ from: SMOKE_NOW - 48 * HOUR_MS, to: SMOKE_NOW }],
-          '5m': [{ from: SMOKE_NOW - YEAR_MS, to: SMOKE_NOW }],
-          '1h': [{ from: fiveYearsAgo(SMOKE_NOW), to: SMOKE_NOW }],
-        },
+        open: getWriter(env).openPoints(SMOKE_SERVER, currentHour, SMOKE_NOW),
       });
-      const response = await queryHistory(plan, (segment) => loadSegment(env, segment));
-      return Response.json({ ...response, segments: plan.segments.map(({ resolution, from, to }) => ({ resolution, from, to })) });
+      return Response.json(response);
     }
     return new Response('Not found', { status: 404 });
   },
