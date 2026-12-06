@@ -4,6 +4,15 @@ Authorized by the user on 2026-12-06: deploy to a new Worker and a new D1 databa
 import the old data, verify, then point `status.4fwu.com` at the new Worker. The user
 said to go ahead and make the change directly.
 
+## Authorization
+
+On 2026-12-06 the user authorized the coordinating thread to act on this repository
+without further confirmation: push branches and tags, publish releases, merge, and delete
+merged branches. The cutover below and the API_SECRET rotation were authorized
+separately on the same day. The coordinating thread does not delete the old Worker or
+the old D1 database on its own initiative; they stay as the rollback path until the user
+says otherwise.
+
 ## Who performs these steps
 
 Only the coordinating thread (`T-01a24b8f-931b-71df-91d2-78349b1c050c`), at the user's
