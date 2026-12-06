@@ -1,6 +1,5 @@
 import { lazy, startTransition, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { flushSync } from "react-dom"
-import { PrivateAuthGate, TurnstileGate, WsTimeoutModal } from "@/components/AuthGates"
 import { maxProbeLines, PingConfig, usePingRanks } from "@/components/CardPing"
 import { EmptyState } from "@/components/EmptyState"
 import { BackIcon, DoorIcon, RippleIcon, SearchIcon } from "@/components/icons"
@@ -48,17 +47,11 @@ function syncTitle(nodeName: string | undefined, siteName: string | undefined) {
 }
 
 type DetailComponent = typeof import("@/components/NodeDetail").NodeDetail
-let detailReady: DetailComponent | null = null
-let detailRequest: Promise<{ default: DetailComponent }> | null = null
-const loadDetail = () =>
-  (detailRequest ??= import("@/components/NodeDetail").then((m) => {
-    detailReady = m.NodeDetail
-    return { default: m.NodeDetail }
-  }))
+const LazyNodeDetail = lazy(() => import("@/components/NodeDetail").then((module) => ({ default: module.NodeDetail })))
 const LazySceneStage = lazy(() => import("@/components/SceneStage").then((module) => ({ default: module.SceneStage })))
-const prefetchDetail = () => {
-  void loadDetail()
-}
+const LazyPrivateAuthGate = lazy(() => import("@/components/AuthGates").then((module) => ({ default: module.PrivateAuthGate })))
+const LazyTurnstileGate = lazy(() => import("@/components/AuthGates").then((module) => ({ default: module.TurnstileGate })))
+const LazyWsTimeoutModal = lazy(() => import("@/components/AuthGates").then((module) => ({ default: module.WsTimeoutModal })))
 
 function stored(key: string): string | null {
   try {
@@ -83,10 +76,6 @@ function removeStored(key: string) {
 }
 
 type DetailTab = "resources" | "latency"
-
-function DetailPlaceholder() {
-  return <div className="h-[34rem] animate-pulse rounded-xl bg-muted" aria-hidden />
-}
 
 export interface PortInitial {
   config: SiteConfig
@@ -412,6 +401,7 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
   const [pickedScene, setPickedScene] = useState<string | null>(null)
   const [siteScene, setSiteScene] = useState<string | null>(null)
   const [sceneMounted, setSceneMounted] = useState(false)
+  const [sceneReady, setSceneReady] = useState(false)
   useEffect(() => {
     setShown(stored("glyphscape:pond") !== "off")
     setPickedScene(stored("glyphscape:scene"))
@@ -441,6 +431,11 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
   }
 
   const activeScene: SceneChoice = !config.pond || !shown ? "off" : scene
+  useEffect(() => {
+    if (!sceneMounted || !canFetchServers || activeScene === "off") return
+    const timer = window.setTimeout(() => setSceneReady(true), 1500)
+    return () => window.clearTimeout(timer)
+  }, [sceneMounted, canFetchServers, activeScene])
   const listRef = useRef<HTMLElement>(null)
   const footRef = useRef<HTMLElement>(null)
   const listTop = useRef<{ scene: SceneChoice; top: number } | null>(null)
@@ -621,7 +616,7 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
   }
 
   const primary = config.primary_currency
-  const Detail = DetailComponent ?? detailReady ?? DetailPlaceholder
+  const Detail = DetailComponent ?? LazyNodeDetail
   const notice = config.notice.trim()
   const adminUrl = getAdminEntryUrl(getApiBases()[0])
 
@@ -629,18 +624,22 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
     <PingConfig value={pingSettings}>
       <div className="flex min-h-svh flex-col">
         <TipLayer />
-        <WsTimeoutModal
-          open={wsTimedOut}
-          onContinue={() => {
-            setWsTimedOut(false)
-            setWsPausedByTimeout(false)
-            void reloadNow()
-            resumeWs()
-          }}
-          onStayStatic={() => {
-            setWsTimedOut(false)
-          }}
-        />
+        {wsTimedOut && (
+          <Suspense fallback={null}>
+            <LazyWsTimeoutModal
+              open={wsTimedOut}
+              onContinue={() => {
+                setWsTimedOut(false)
+                setWsPausedByTimeout(false)
+                void reloadNow()
+                resumeWs()
+              }}
+              onStayStatic={() => {
+                setWsTimedOut(false)
+              }}
+            />
+          </Suspense>
+        )}
 
         {open === null && canFetchServers && (
           <a
@@ -658,7 +657,7 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
         )}
 
         <div ref={headRef} className={cn("scene-band relative isolate", activeScene === "wraith" && "tall-scene")}>
-          {canFetchServers && sceneMounted && activeScene !== "off" && (
+          {canFetchServers && sceneMounted && sceneReady && activeScene !== "off" && (
             <Suspense fallback={null}>
               <LazySceneStage hostRef={headRef} scene={activeScene} feed={config.pond_feed} fish={config.pond_fish} paused={scenePaused} />
             </Suspense>
@@ -758,13 +757,17 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
             The header is not, so the settings panel stays open while the language changes. */}
         <main key={lang} ref={listRef} id="nodes" tabIndex={-1} className="mx-auto w-full max-w-[1320px] flex-1 scroll-mt-4 space-y-5 px-4 pb-10 outline-none sm:px-6">
           {authRequired ? (
-            <PrivateAuthGate apiBase={getApiBases()[0]} />
+            <Suspense fallback={<div className="min-h-[60vh]" />}>
+              <LazyPrivateAuthGate apiBase={getApiBases()[0]} />
+            </Suspense>
           ) : turnstileRequired ? (
-            <TurnstileGate
-              siteKey={turnstileSiteKey}
-              dark={dark}
-              onVerified={handleTurnstileVerified}
-            />
+            <Suspense fallback={<div className="min-h-[60vh]" />}>
+              <LazyTurnstileGate
+                siteKey={turnstileSiteKey}
+                dark={dark}
+                onVerified={handleTurnstileVerified}
+              />
+            </Suspense>
           ) : (
             <>
               {error && <p className="text-sm text-destructive">{t(error)}</p>}
@@ -815,7 +818,6 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
                   filters={filters}
                   onFilters={setFilters}
                   onOpen={go}
-                  onPrefetch={prefetchDetail}
                   toolbar={config.show_toolbar}
                   showGroups={config.show_groups}
                   price={config.show_price}

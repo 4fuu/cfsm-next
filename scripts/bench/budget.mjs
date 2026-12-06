@@ -119,8 +119,10 @@ export function analyzeDist(distDirectory) {
     manifest = null;
   }
   const referenced = new Set(manifest?.dashboard?.references ?? []);
+  const deferredReferenced = new Set((manifest?.deferred?.references ?? []).filter((reference) => typeof reference === 'string' && existsSync(resolve(distDirectory, reference))));
   const dashboardAssets = manifest ? assets.filter((asset) => referenced.has(asset.path) || asset.path === 'index.html') : assets;
-  const onDemandAssets = manifest ? assets.filter((asset) => !referenced.has(asset.path) && asset.path !== 'index.html') : [];
+  const deferredAssets = manifest ? assets.filter((asset) => deferredReferenced.has(asset.path)) : [];
+  const onDemandAssets = manifest ? assets.filter((asset) => !referenced.has(asset.path) && !deferredReferenced.has(asset.path) && asset.path !== 'index.html') : [];
   const sum = (type) => dashboardAssets.filter((asset) => asset.type === type).reduce((total, asset) => total + asset.compressed_bytes, 0);
   const html = hasHtml ? readFileSync(htmlPath, 'utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '') : '';
   const names = fixtureServerNames();
@@ -136,6 +138,8 @@ export function analyzeDist(distDirectory) {
       font_files: dashboardAssets.filter((asset) => asset.type === 'font').length,
       font_compressed_bytes: sum('font'),
       requests_before_data: htmlHasServerName || manifest ? 1 : null,
+      deferred_asset_count: deferredAssets.length,
+      deferred_compressed_bytes: deferredAssets.reduce((total, asset) => total + asset.compressed_bytes, 0),
       on_demand_asset_count: onDemandAssets.length,
       on_demand_compressed_bytes: onDemandAssets.reduce((total, asset) => total + asset.compressed_bytes, 0),
       cumulative_layout_shift: null,
@@ -143,6 +147,7 @@ export function analyzeDist(distDirectory) {
     },
     assets,
     dashboard_assets: dashboardAssets,
+    deferred_assets: deferredAssets,
     on_demand_assets: onDemandAssets,
     html_has_fixture_server_name: htmlHasServerName,
   };
@@ -271,6 +276,13 @@ async function main() {
         note: staticResult?.available
           ? `${staticResult.reference_source}; gzip level 9${staticResult.has_html ? '' : '; no index.html (server-rendered), HTML checks need --browser'}`
           : staticResult?.reason,
+      },
+      {
+        metric: 'Deferred assets',
+        measured: staticResult?.available ? `${staticResult.deferred_assets.length} files / ${(staticResult.metrics.deferred_compressed_bytes / 1000).toFixed(2)} KB` : 'not measured',
+        limit: 'informational',
+        status: 'INFO',
+        note: 'decorative globe and scene start after the first-load window',
       },
       {
         metric: 'On-demand assets',

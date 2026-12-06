@@ -6,7 +6,9 @@
     firstContentfulPaintMs: null,
     largestContentfulPaintMs: null,
     cumulativeLayoutShift: 0,
+    layoutShiftEntries: [],
     longTasks: [],
+    longTaskEntries: [],
     firstServerName: null,
     firstServerNameMs: null,
     firstDataPaintMs: null,
@@ -39,6 +41,7 @@
   let shiftWindowValue = 0;
   observe('layout-shift', (entry) => {
     if (entry.hadRecentInput) return;
+    state.layoutShiftEntries.push({ start_ms: entry.startTime, value: entry.value, source_count: entry.sources?.length || 0, sources: (entry.sources || []).slice(0, 3).map((source) => ({ node: source.node?.nodeName, className: typeof source.node?.className === 'string' ? source.node.className : undefined, text: source.node?.textContent?.slice(0, 60) })) });
     if (entry.startTime - lastShiftTime > 1000 || entry.startTime - shiftWindowStart > 5000) {
       shiftWindowStart = entry.startTime;
       shiftWindowValue = 0;
@@ -50,6 +53,7 @@
 
   observe('longtask', (entry) => {
     state.longTasks.push(entry.duration);
+    state.longTaskEntries.push({ start_ms: entry.startTime, duration_ms: entry.duration });
   });
 
   let mutationObserver = null;

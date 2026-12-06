@@ -4,6 +4,7 @@ import { dirname, relative, resolve } from 'node:path'
 import { build } from 'esbuild'
 import { compile, optimize } from '@tailwindcss/node'
 import { Scanner } from '@tailwindcss/oxide'
+import { classifyDashboardOutputs } from './lib/manifest.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = resolve(root, 'dist')
@@ -97,30 +98,17 @@ async function filesUnder(directory) {
   return files
 }
 
-function staticOutputs(metafile, entry) {
-  const outputs = new Set()
-  const visit = (path) => {
-    if (outputs.has(path)) return
-    const output = metafile.outputs[path]
-    if (!output) throw new Error(`Missing esbuild output metadata for ${path}`)
-    outputs.add(path)
-    for (const dependency of output.imports ?? []) {
-      if (dependency.external || dependency.kind === 'dynamic-import') continue
-      visit(dependency.path)
-    }
-  }
-  visit(entry)
-  return [...outputs].map((path) => relative(dist, path)).sort()
-}
-
-const dashboardScripts = staticOutputs(appBuild.metafile, 'dist/assets/app.js')
+const classified = classifyDashboardOutputs(appBuild.metafile, 'dist/assets/app.js', root)
+const dashboardScripts = classified.dashboard.map((path) => relative(dist, path))
+const deferredScripts = classified.deferred.map((path) => relative(dist, path))
 const dashboardStylesheets = ['assets/dashboard.css']
 const dashboardFonts = (await filesUnder(resolve(dist, 'fonts')))
   .filter((path) => /\.(?:woff2?|ttf|otf)$/i.test(path))
   .map((path) => relative(dist, path))
   .sort()
 const dashboardReferences = [...dashboardScripts, ...dashboardStylesheets, ...dashboardFonts]
-const referenced = new Set(dashboardReferences)
+const deferredReferences = deferredScripts
+const referenced = new Set([...dashboardReferences, ...deferredReferences])
 const onDemand = (await filesUnder(dist))
   .map((path) => relative(dist, path))
   .filter((path) => path !== 'assets/manifest.json' && path !== '.keep' && !referenced.has(path))
@@ -134,6 +122,7 @@ await writeFile(resolve(assets, 'manifest.json'), JSON.stringify({
     fonts: dashboardFonts,
     references: dashboardReferences,
   },
+  deferred: { references: deferredReferences },
   onDemand: { references: onDemand },
 }, null, 2))
 await writeFile(resolve(dist, '.keep'), '')

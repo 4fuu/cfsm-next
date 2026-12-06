@@ -28,7 +28,7 @@ function useWide() {
   )
 }
 
-export function NodeList({ nodes, groups, ungrouped, group, shown, counts, filters, onFilters, onOpen, onPrefetch, toolbar, showGroups = true, price, ping, rates, primary, view, onView }: {
+export function NodeList({ nodes, groups, ungrouped, group, shown, counts, filters, onFilters, onOpen, toolbar, showGroups = true, price, ping, rates, primary, view, onView }: {
   counts: Record<Status, number>
   nodes: Node[]
   groups: string[]
@@ -38,7 +38,6 @@ export function NodeList({ nodes, groups, ungrouped, group, shown, counts, filte
   filters: Filters
   onFilters: (filters: Filters) => void
   onOpen: OpenNode
-  onPrefetch?: () => void
   toolbar: boolean
   showGroups?: boolean
   price: boolean
@@ -154,7 +153,7 @@ export function NodeList({ nodes, groups, ungrouped, group, shown, counts, filte
           </EmptyState>
         </div>
       ) : view === "table" && wide ? (
-        <div onPointerEnter={onPrefetch} onFocus={onPrefetch}>
+        <div>
           <Suspense fallback={<div className="h-72 animate-pulse rounded-xl bg-muted" />}>
             <NodeTable nodes={shown} price={priced} ping={ping} rates={rates} primary={primary} onOpen={onOpen} />
           </Suspense>
@@ -166,8 +165,6 @@ export function NodeList({ nodes, groups, ungrouped, group, shown, counts, filte
             shown.length === 5 ? "sm:grid-cols-3 xl:grid-cols-3" : "sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4",
             emptyMode === "compact" ? "items-start" : "items-stretch",
           )}
-          onPointerEnter={onPrefetch}
-          onFocus={onPrefetch}
         >
           {shown.map((n) => (
             <NodeCard key={n.id} node={n} price={priced} remarks={remarks} rates={rates} primary={primary} onOpen={onOpen} />

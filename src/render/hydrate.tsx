@@ -32,4 +32,5 @@ export async function hydrateStatus(DetailComponent?: typeof NodeDetail): Promis
     lang: state.lang,
   }
   hydrate(<App initial={initial} DetailComponent={DetailComponent} />, root)
+  document.documentElement.dataset.cfsmHydrated = 'true'
 }
