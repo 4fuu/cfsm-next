@@ -31,13 +31,16 @@ The user's three asks, in priority order:
 | Ingest + realtime | One SQLite-backed Durable Object (`Hub`). Agent sockets use the standard WebSocket API so the object keeps its open state in memory; browser sockets use the Hibernation API | Live state and fan-out in one place; batching in memory removes the per-report durable write |
 | Raw history | D1, `samples` table, one row per accepted sample | Queryable, bounded by retention |
 | Long history | R2, columnar chunk objects per server per hour | Cheap storage, no row limits; see `docs/HISTORY.md` |
-| Frontend | Server-rendered HTML from the Worker + small vanilla TypeScript islands, bundled with esbuild | The first paint is the finished page; no framework runtime |
+| Frontend | The Glyphscape theme ported as it is (vendored at `src/render/glyphscape/`): its components, Tailwind classes and copy, rendered on the server with the data in the first response and hydrated with Preact (`preact/compat`) | The user chose this theme for its look and asked that it be kept, not reinterpreted; server rendering keeps the first paint fast |
 | Agent | Go 1.27, single static binary | Same language as the installed agent; portable |
 | Tests | `node --test` with TypeScript (Node 26 runs `.ts` natively) | No extra test framework |
+| Frontend build | Vite or esbuild for the client and server bundles, Tailwind CSS v4 | The theme already builds with them |
 
-No React, Vue, Svelte, chart library, CSS framework, or icon package. Charts are
-hand-written SVG generated on the server. If a thread believes a dependency is
-unavoidable, it reports that instead of adding it.
+The frontend is the exception to a dependency-free rule: it carries the theme's own
+dependencies (Tailwind CSS v4, the icon set, the vendored scene engines) and runs on
+Preact with `preact/compat`. React itself is allowed only where `preact/compat` cannot
+serve a piece of the theme, and the port reports it. The Worker and the history engine
+stay dependency-free.
 
 Node 26 is installed (`node --test` understands TypeScript). Go and Rust are not
 installed; the agent thread installs Go into `.amp/in/orb-backup/toolchains/`, outside
@@ -59,8 +62,8 @@ cfsm-next/
     settings.ts    site settings load/save, defaults
     notify.ts      offline / resource / expiry / test notifications
     admin.ts       admin actions
-    render/        server-side HTML: layout, pages, components, charts
-      charts.ts    SVG chart generators (pure functions)
+    render/        the ported Glyphscape theme (see docs/DESIGN.md)
+      glyphscape/  the theme's source, vendored unchanged as the reference
     shared/        types.ts (wire types), format.ts, i18n.ts
   public/          static files served as-is (fonts, flags, os icons, favicon)
   agent/           Go module: cmd/cfsm-agent, internal/*
@@ -262,25 +265,22 @@ must all still work.
 ## Code budget
 
 The user asked for at least half the code of the original, with the same features and the
-same requirements. The original is 69,856 lines of source: hub `src/` 38,651, theme `src/`
-18,949, agent Go 12,256 (tests and install scripts excluded).
-
-The rewrite's total is capped at **35,000 lines** across `src/`, `agent/`, `scripts/`, and
-`test/`. Generated data (`test/fixtures.ts`), lockfiles, and `docs/` do not count.
-Vendored code that ships counts, including the ASCII scenes.
+same requirements, and then lifted that cap for the frontend: the theme is ported as it
+is, and its size is not a target. The original is 69,856 lines of source: hub `src/`
+38,651, theme `src/` 18,949, agent Go 12,256.
 
 | Area | Owner | Cap |
 |---|---|---|
 | Worker, Hub, ingest, auth, settings, notify, admin, routes | backend | 6,000 |
 | History engine `src/storage/`, `src/history.ts`, `scripts/migrate.mjs` | history | 3,500 |
-| `src/render/` including vendored scenes and globe, islands, admin console | frontend | 12,000 |
+| `src/render/` (the ported theme) | frontend | none |
 | `agent/` | agent | 6,000 |
 | `scripts/` | performance | 3,000 |
 | `test/`, excluding fixtures | all | 4,000 |
 
-Each thread reports its own count with `find <dirs> -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.mjs' -o -name '*.css' -o -name '*.go' -o -name '*.sh' \) | xargs wc -l | tail -1`.
-A thread that would exceed its cap says so in its report, with what it would cut, instead
-of shipping over budget.
+Each thread except the frontend reports its count with
+`find <dirs> -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.mjs' -o -name '*.css' -o -name '*.go' -o -name '*.sh' \) | xargs wc -l | tail -1`.
+The frontend reports its count too, without a cap.
 
 ## Conventions
 
