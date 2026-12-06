@@ -26,15 +26,20 @@ beat: the new page should deliver real data in the first HTML response.
 
 ## Report ingest (`POST /update`)
 
-`scripts/bench/ingest.mjs` sends a full 40-field payload (922 B) 200 times. Against the
-live worker it currently returns `401` for every request, because the stored
-`CFSM_API_SECRET` in this environment is the temporary secret the user replaced with
-their own. The unauthenticated path still costs a round trip: p50 16 ms, p95 42 ms,
-p99 103 ms (`docs/bench/ingest-before.json`).
+`scripts/bench/ingest.mjs` sends a full 40-field payload (894 B) 200 times against the
+live worker with a valid `API_SECRET`. Result in `docs/bench/ingest-before.json`:
 
-**Not measured: authenticated ingest latency.** It needs the user's real `API_SECRET`.
-Run `node scripts/bench/ingest.mjs https://status.4fwu.com <server-id> <API_SECRET> 200`
-to fill this in.
+| Metric | Value |
+|---|---|
+| Status | 200 for all 200 requests |
+| Mean | 54.76 ms |
+| p50 | 50.38 ms |
+| p95 | 71.10 ms |
+| p99 | 91.58 ms |
+| Min / max | 43.75 ms / 239.42 ms |
+
+Measured from this orb, so it includes about 40 ms of round-trip latency to the
+Cloudflare edge; the worker's own CPU time is a part of the remainder.
 
 Per report, the old code path does:
 

@@ -2,13 +2,13 @@
   "base": "https://status.4fwu.com",
   "n": 200,
   "codes": {
-    "401": 200
+    "200": 200
   },
-  "mean_ms": 19.71,
-  "p50_ms": 16.01,
-  "p95_ms": 42.32,
-  "p99_ms": 103.16,
-  "min_ms": 13.09,
-  "max_ms": 117.32,
-  "request_bytes": 922
+  "mean_ms": 54.76,
+  "p50_ms": 50.38,
+  "p95_ms": 71.1,
+  "p99_ms": 91.58,
+  "min_ms": 43.75,
+  "max_ms": 239.42,
+  "request_bytes": 894
 }
