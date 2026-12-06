@@ -185,6 +185,17 @@ function loss(value) {
   return Math.max(0, Math.min(100, numeric(value)));
 }
 
+function gpuInfo(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== 'string' || value === '') return null;
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function sampleFromRow(row) {
   const rawTimestamp = numeric(row.timestamp);
   const ts = rawTimestamp > 0 && rawTimestamp < 100_000_000_000 ? rawTimestamp * 1_000 : rawTimestamp;
@@ -196,8 +207,11 @@ function sampleFromRow(row) {
     net_rx: numeric(row.net_rx),
     net_tx: numeric(row.net_tx),
     ram_used: numeric(row.ram_used),
+    ram_total: numeric(row.ram_total),
     swap_used: numeric(row.swap_used),
+    swap_total: numeric(row.swap_total),
     disk_used: numeric(row.disk_used),
+    disk_total: numeric(row.disk_total),
     disk: {
       read_bps: numeric(row.disk_read_bps),
       write_bps: numeric(row.disk_write_bps),
@@ -210,12 +224,20 @@ function sampleFromRow(row) {
     tcp_conn: numeric(row.tcp_conn),
     udp_conn: numeric(row.udp_conn),
     boot_time: row.boot_time ?? '',
+    cpu_cores: Math.trunc(numeric(row.cpu_cores)),
+    cpu_info: String(row.cpu_info ?? ''),
+    gpu_info: gpuInfo(row.gpu_info),
+    arch: String(row.arch ?? ''),
+    os: String(row.os ?? ''),
+    kernel_version: String(row.kernel_version ?? ''),
+    ip_v4: String(row.ip_v4 ?? '0'),
+    ip_v6: String(row.ip_v6 ?? '0'),
   };
   for (const key of ['ct', 'cu', 'cm', 'bd', 'node_1', 'node_2', 'node_3', 'node_4']) {
     metrics[`ping_${key}`] = probe(row[`ping_${key}`]);
     metrics[`loss_${key}`] = loss(row[`loss_${key}`]);
   }
-  return { ts, metrics };
+  return { ts, metrics, agentVersion: String(row.agent_version ?? '') };
 }
 
 function seedLastSeen(source, target, tables) {

@@ -2,7 +2,8 @@ import type { HistoryPoint, ProbeKey, Sample } from '../shared/types.ts';
 import { PROBE_KEYS } from '../shared/types.ts';
 import type { RollupBucket } from './rollup.ts';
 
-export const CHUNK_VERSION = 2;
+export const CHUNK_VERSION = 3;
+const LEGACY_CHUNK_VERSION = 2;
 export const HOUR_MS = 3_600_000;
 export const DAY_MS = 86_400_000;
 export const HOURS_PER_DAY = 24;
@@ -16,6 +17,9 @@ const FIELD_NAME_BYTES = 32;
 export type ChunkKind = 'samples' | 'rollups' | 'checkpoint';
 export type ChunkValue = number | string | null;
 export type ChunkRecord = Record<string, ChunkValue | undefined>;
+export interface StoredSample extends Sample {
+  agentVersion?: string;
+}
 type FieldType = 'f32' | 'f64' | 'u8' | 'u16' | 'u32' | 'utf8';
 
 interface FieldDefinition {
@@ -40,7 +44,7 @@ function typeSize(type: FieldType): number {
   return 0;
 }
 
-const sampleFields = [
+const legacySampleFields = [
   field('ts', 'f64'),
   field('cpu', 'f32'),
   field('load_avg', 'utf8', LOAD_AVG_BYTES),
@@ -65,6 +69,19 @@ const sampleFields = [
   field('udp_conn', 'u32'),
   field('boot_time', 'utf8', BOOT_TIME_BYTES),
   ...PROBE_KEYS.flatMap((key) => [field(`ping_${key}`, 'f32'), field(`loss_${key}`, 'f32')]),
+];
+
+const sampleFields = [
+  ...legacySampleFields,
+  field('cpu_cores', 'u16'),
+  field('arch', 'utf8', 16),
+  field('os', 'utf8', 32),
+  field('kernel_version', 'utf8', 64),
+  field('cpu_info', 'utf8', 128),
+  field('gpu_info', 'utf8', 512),
+  field('ip_v4', 'utf8', 16),
+  field('ip_v6', 'utf8', 46),
+  field('agent_version', 'utf8', 32),
 ];
 
 const rollupFields = [
@@ -96,6 +113,18 @@ const rollupFields = [
   ]),
 ];
 
+const legacyCheckpointFields = [...new Map([
+  field('type', 'u8'),
+  field('step', 'u32'),
+  field('bucket_ts', 'f64'),
+  field('field', 'utf8', FIELD_NAME_BYTES),
+  field('sum', 'f64'),
+  field('count', 'u32'),
+  field('max', 'f64'),
+  ...legacySampleFields,
+  ...rollupFields,
+].map((definition) => [definition.name, definition])).values()];
+
 const checkpointFields = [...new Map([
   field('type', 'u8'),
   field('step', 'u32'),
@@ -117,8 +146,19 @@ const FIELDS: Record<ChunkKind, FieldDefinition[]> = {
   rollups: withIds(rollupFields),
   checkpoint: withIds(checkpointFields),
 };
+const LEGACY_FIELDS: Record<ChunkKind, FieldDefinition[]> = {
+  samples: withIds(legacySampleFields),
+  rollups: withIds(rollupFields),
+  checkpoint: withIds(legacyCheckpointFields),
+};
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
+
+function fieldsForVersion(kind: ChunkKind, version: number): FieldDefinition[] | undefined {
+  if (version === CHUNK_VERSION) return FIELDS[kind];
+  if (version === LEGACY_CHUNK_VERSION) return LEGACY_FIELDS[kind];
+  return undefined;
+}
 
 function isNullable(name: string): boolean {
   return name.startsWith('ping_') || name.startsWith('loss_');
@@ -224,7 +264,9 @@ export function decodeChunk(kind: ChunkKind, input: Uint8Array | ArrayBuffer): C
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   if (bytes.length < BASE_HEADER_BYTES) throw new RangeError('truncated chunk header');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (view.getUint8(0) !== CHUNK_VERSION) throw new Error(`unsupported chunk version ${view.getUint8(0)}; expected ${CHUNK_VERSION}`);
+  const version = view.getUint8(0);
+  const expectedFields = fieldsForVersion(kind, version);
+  if (!expectedFields) throw new Error(`unsupported chunk version ${version}; expected ${LEGACY_CHUNK_VERSION} or ${CHUNK_VERSION}`);
   const headerBytes = view.getUint16(1, true);
   const recordBytes = view.getUint16(3, true);
   const fieldCount = view.getUint8(5);
@@ -239,7 +281,6 @@ export function decodeChunk(kind: ChunkKind, input: Uint8Array | ArrayBuffer): C
   if (bytes.length < expectedBytes) throw new RangeError(`truncated chunk: expected ${expectedBytes} bytes, got ${bytes.length}`);
   if (bytes.length > expectedBytes) throw new RangeError('chunk has trailing bytes');
 
-  const expectedFields = FIELDS[kind];
   const fields: Array<{ definition: FieldDefinition; offset: number }> = [];
   const occupied = new Set<number>();
   for (let byte = 0; byte < presenceBytes; byte += 1) occupied.add(byte);
@@ -300,10 +341,12 @@ export function describeChunk(input: Uint8Array | ArrayBuffer): { kind: ChunkKin
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const kind = CODE_KINDS.get(view.getUint8(6));
   if (!kind) throw new Error('unknown chunk kind');
+  const expectedFields = fieldsForVersion(kind, view.getUint8(0));
+  if (!expectedFields) throw new Error(`unsupported chunk version ${view.getUint8(0)}`);
   const fieldCount = view.getUint8(5);
   return {
     kind,
-    fields: FIELDS[kind].slice(0, fieldCount).map((definition, index) => ({
+    fields: expectedFields.slice(0, fieldCount).map((definition, index) => ({
       name: definition.name,
       type: definition.type,
       size: view.getUint16(BASE_HEADER_BYTES + index * DESCRIPTOR_BYTES + 4, true),
@@ -311,7 +354,23 @@ export function describeChunk(input: Uint8Array | ArrayBuffer): { kind: ChunkKin
   };
 }
 
-export function sampleRecord(sample: Sample): ChunkRecord {
+function textRecord(value: unknown, size: number): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  const text = String(value);
+  const encoded = textEncoder.encode(text);
+  if (encoded.length <= size) return text;
+  let end = size;
+  while (end > 0 && (encoded[end]! & 0xc0) === 0x80) end -= 1;
+  return textDecoder.decode(encoded.subarray(0, end));
+}
+
+function gpuRecord(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  return text;
+}
+
+export function sampleRecord(sample: StoredSample): ChunkRecord {
   const metrics = sample.metrics;
   return {
     ts: sample.ts,
@@ -337,6 +396,15 @@ export function sampleRecord(sample: Sample): ChunkRecord {
     tcp_conn: metrics.tcp_conn === undefined ? undefined : Number(metrics.tcp_conn),
     udp_conn: metrics.udp_conn === undefined ? undefined : Number(metrics.udp_conn),
     boot_time: metrics.boot_time === undefined ? undefined : String(metrics.boot_time),
+    cpu_cores: metrics.cpu_cores === undefined ? undefined : Number(metrics.cpu_cores),
+    arch: textRecord(metrics.arch, 16),
+    os: textRecord(metrics.os, 32),
+    kernel_version: textRecord(metrics.kernel_version, 64),
+    cpu_info: textRecord(metrics.cpu_info, 128),
+    gpu_info: textRecord(gpuRecord(metrics.gpu_info), 512),
+    ip_v4: textRecord(metrics.ip_v4, 16),
+    ip_v6: textRecord(metrics.ip_v6, 46),
+    agent_version: textRecord(sample.agentVersion, 32),
     ...Object.fromEntries(PROBE_KEYS.flatMap((key) => [
       [`ping_${key}`, probeRecord(metrics[`ping_${key}`])],
       [`loss_${key}`, probeRecord(metrics[`loss_${key}`])],
@@ -351,9 +419,9 @@ function probeRecord(value: Sample['metrics'][`ping_${ProbeKey}`]): ChunkValue |
   return Number(value);
 }
 
-export function sampleFromRecord(record: ChunkRecord): Sample {
+export function sampleFromRecord(record: ChunkRecord): StoredSample {
   const metrics: Sample['metrics'] = {};
-  for (const key of ['cpu', 'net_in_speed', 'net_out_speed', 'net_rx', 'net_tx', 'ram_used', 'ram_total', 'swap_used', 'swap_total', 'disk_used', 'disk_total', 'processes', 'tcp_conn', 'udp_conn'] as const) {
+  for (const key of ['cpu', 'net_in_speed', 'net_out_speed', 'net_rx', 'net_tx', 'ram_used', 'ram_total', 'swap_used', 'swap_total', 'disk_used', 'disk_total', 'processes', 'tcp_conn', 'udp_conn', 'cpu_cores'] as const) {
     const value = record[key];
     if (typeof value === 'number') metrics[key] = value;
   }
@@ -361,15 +429,29 @@ export function sampleFromRecord(record: ChunkRecord): Sample {
     const value = record[`disk_${key}`];
     if (typeof value === 'number') metrics.disk = { ...metrics.disk, [key]: value };
   }
-  if (typeof record.load_avg === 'string') metrics.load_avg = record.load_avg;
-  if (typeof record.boot_time === 'string') metrics.boot_time = record.boot_time;
+  for (const key of ['load_avg', 'boot_time', 'arch', 'os', 'kernel_version', 'cpu_info', 'ip_v4', 'ip_v6'] as const) {
+    const value = record[key];
+    if (typeof value === 'string') metrics[key] = value;
+  }
+  if (typeof record.gpu_info === 'string' && record.gpu_info.length > 0) {
+    try {
+      const gpu = JSON.parse(record.gpu_info) as unknown;
+      if (Array.isArray(gpu)) metrics.gpu_info = gpu as Sample['metrics']['gpu_info'];
+    } catch {
+      // A legacy GPU string is not structured data.
+    }
+  }
   for (const key of PROBE_KEYS) {
     const ping = record[`ping_${key}`];
     const loss = record[`loss_${key}`];
     if (ping === null || typeof ping === 'number') metrics[`ping_${key}`] = ping === -1 ? false : ping;
     if (loss === null || typeof loss === 'number') metrics[`loss_${key}`] = loss === -1 ? false : loss;
   }
-  return { ts: Number(record.ts), metrics };
+  return {
+    ts: Number(record.ts),
+    metrics,
+    ...(typeof record.agent_version === 'string' ? { agentVersion: record.agent_version } : {}),
+  };
 }
 
 export function encodeRollupChunk(points: readonly HistoryPoint[]): Uint8Array {

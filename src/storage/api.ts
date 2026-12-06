@@ -1,5 +1,6 @@
 import type { HistoryPoint, HistoryResponse, Sample } from '../shared/types.ts';
 import { DAY_MS, HOUR_MS, checkpointRecordTypes, decodeChunk, decodeRollupChunk, sampleFromRecord, utcDayStart, utcMonthStart } from './codec.ts';
+import type { StoredSample } from './codec.ts';
 import { createHistorySchema, readCheckpoint } from './d1.ts';
 import { downsample } from './rollup.ts';
 import type { RollupBucket } from './rollup.ts';
@@ -16,8 +17,8 @@ export interface HistoryWriter {
   append(serverId: string, samples: Sample[]): void;
   tick(now: number): Promise<void>;
   openPoints(serverId: string, from: number, to: number): HistoryPoint[];
-  latest(serverId: string): Sample | null;
-  latestStored(serverId: string): Promise<Sample | null>;
+  latest(serverId: string): StoredSample | null;
+  latestStored(serverId: string): Promise<StoredSample | null>;
 }
 
 export function createHistoryWriter(env: HistoryEnv): HistoryWriter {

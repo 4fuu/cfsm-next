@@ -127,6 +127,7 @@ export class Hub extends DurableObject<Env> {
       }
       if (!latest) continue;
       state.metrics = normalizeMetrics(latest.metrics);
+      if (latest.agentVersion) state.agentVersion = latest.agentVersion;
       state.lastUpdated = latest.ts;
       state.lastSeenTs = Math.max(state.lastSeenTs, latest.ts);
       state.latencyWindow = [latencyPoint(latest.ts, state.metrics)];
