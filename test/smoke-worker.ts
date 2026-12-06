@@ -97,10 +97,8 @@ async function seed(env: HistoryEnv): Promise<Record<string, number>> {
 
   for (let ts = start; ts < SMOKE_NOW; ts += 60_000) {
     const sample = sampleAt(ts);
-    if (ts >= currentHour) {
-      getWriter(env).append(SMOKE_SERVER, [sample]);
-      continue;
-    }
+    if (ts >= currentDay) getWriter(env).append(SMOKE_SERVER, [sample]);
+    if (ts >= currentHour) continue;
     if (ts >= SMOKE_NOW - 48 * HOUR_MS) {
       const hour = Math.floor(ts / HOUR_MS) * HOUR_MS;
       const samples = rawHours.get(hour) ?? [];
@@ -155,6 +153,7 @@ async function seed(env: HistoryEnv): Promise<Record<string, number>> {
     if (month >= Date.UTC(new Date(SMOKE_NOW).getUTCFullYear(), new Date(SMOKE_NOW).getUTCMonth(), 1)) continue;
     await env.HISTORY.put(monthKey(SMOKE_SERVER, month), encodeRollupChunk(points.sort((a, b) => a.ts - b.ts)));
   }
+  await getWriter(env).tick(SMOKE_NOW);
   return { sampleChunks: sampleRows.length, rollupChunks: rollupRows.length, dailyObjects: dailyHours.size, monthlyObjects: monthly.size };
 }
 
@@ -170,12 +169,8 @@ export default {
     if (url.pathname === '/smoke/history') {
       const hours = Number(url.searchParams.get('hours') ?? HISTORY_RANGES[0]!.hours);
       const currentHour = Math.floor(SMOKE_NOW / HOUR_MS) * HOUR_MS;
-      const response = await queryHistory(env, {
-        id: SMOKE_SERVER,
-        hours,
-        now: SMOKE_NOW,
-        open: getWriter(env).openPoints(SMOKE_SERVER, currentHour, SMOKE_NOW),
-      });
+      const open = url.searchParams.get('open') === '0' ? undefined : getWriter(env).openPoints(SMOKE_SERVER, currentHour, SMOKE_NOW);
+      const response = await queryHistory(env, { id: SMOKE_SERVER, hours, now: SMOKE_NOW, open });
       return Response.json(response);
     }
     return new Response('Not found', { status: 404 });

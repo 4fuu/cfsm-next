@@ -5,7 +5,7 @@ import type { SQLInputValue } from 'node:sqlite';
 import { DAY_MS, HOUR_MS, chunkKey, decodeRollupChunk } from '../src/storage/codec.ts';
 import { HISTORY_SCHEMA_SQL } from '../src/storage/d1.ts';
 import { createHistoryWriter, queryHistory } from '../src/storage/api.ts';
-import type { HistoryEnv } from '../src/storage/api.ts';
+import type { HistoryEnv, HistoryWriter } from '../src/storage/api.ts';
 
 class D1Adapter {
   readonly db = new DatabaseSync(':memory:');
@@ -115,4 +115,40 @@ test('tick closes raw hours and day chunks and writes the daily R2 object', asyn
   const daily = r2.objects.get(chunkKey('server', start));
   assert.ok(daily);
   assert.equal(decodeRollupChunk(daily).length, 24);
+});
+
+async function seedClosedDays(binding: HistoryEnv, count: number): Promise<HistoryWriter> {
+  const writer = createHistoryWriter(binding);
+  await writer.restore();
+  const start = Date.UTC(2026, 0, 1);
+  for (let day = 0; day < count; day += 1) {
+    const dayStart = start + day * DAY_MS;
+    writer.append('server', Array.from({ length: 1_440 }, (_, minute) => sample(dayStart + minute * 60_000, minute % 100)));
+    await writer.tick(dayStart + DAY_MS + HOUR_MS);
+  }
+  return writer;
+}
+
+test('query fills the current day from checkpoints and still reports real holes', async () => {
+  const liveEnv = env();
+  const liveWriter = await seedClosedDays(liveEnv.binding, 5);
+  const currentDay = Date.UTC(2026, 0, 6);
+  const now = currentDay + 12.5 * HOUR_MS;
+  liveWriter.append('server', Array.from({ length: 750 }, (_, minute) => sample(currentDay + minute * 60_000, minute % 100)));
+  await liveWriter.tick(now);
+  const open = liveWriter.openPoints('server', currentDay + 12 * HOUR_MS, now);
+  for (const supplied of [open, undefined]) {
+    const response = await queryHistory(liveEnv.binding, { id: 'server', hours: 96, now, open: supplied });
+    assert.deepEqual(response.gaps, []);
+    assert.equal(response.points.at(-1)?.n, 5);
+  }
+
+  const holeEnv = env();
+  const holeWriter = await seedClosedDays(holeEnv.binding, 5);
+  const beforeHole = Array.from({ length: 600 }, (_, minute) => sample(currentDay + minute * 60_000, minute % 100));
+  const afterHole = Array.from({ length: 30 }, (_, minute) => sample(currentDay + (720 + minute) * 60_000, minute % 100));
+  holeWriter.append('server', [...beforeHole, ...afterHole]);
+  await holeWriter.tick(now);
+  const response = await queryHistory(holeEnv.binding, { id: 'server', hours: 96, now });
+  assert.ok(response.gaps.some((gap) => gap.from === currentDay + 10 * HOUR_MS && gap.to === currentDay + 12 * HOUR_MS));
 });
