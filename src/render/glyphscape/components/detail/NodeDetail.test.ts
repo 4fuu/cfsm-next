@@ -49,6 +49,7 @@ test("server-renders the detail facts, every range and gapped history charts", (
   expect(html).toContain("CPU · Peak")
   for (const range of HISTORY_RANGES) expect(html).toContain(`>${range.label}</button>`)
   expect(html).toContain('aria-label="CPU usage, use left and right arrow keys to step through"')
+  expect(html).toContain('stroke="var(--ink)"')
   expect(html.match(/<svg/g)?.length).toBeGreaterThanOrEqual(5)
 
   const cpu = html.match(/<svg[^>]*aria-label="CPU usage[^>]*"[^>]*>([\s\S]*?)<\/svg>/)?.[1] ?? ""
@@ -56,6 +57,7 @@ test("server-renders the detail facts, every range and gapped history charts", (
   expect(paths.some((path) => (path?.match(/M/g)?.length ?? 0) >= 2)).toBe(true)
 
   const latencyHtml = render(h(NodeDetail, { ...props, tab: "latency" }))
+  expect(latencyHtml).toContain('stroke="var(--chart-1)"')
   const latency = latencyHtml.match(/<svg[^>]*aria-label="Latency"[^>]*>([\s\S]*?)<\/svg>/)?.[1] ?? ""
   const latencyPaths = [...latency.matchAll(/ d="([^"]+)"/g)].map((match) => match[1])
   expect(latencyPaths.some((path) => (path?.match(/M/g)?.length ?? 0) >= 2)).toBe(true)
