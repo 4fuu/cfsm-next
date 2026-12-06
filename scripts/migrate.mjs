@@ -114,6 +114,32 @@ function historyTables(source) {
   return ['metrics_history', 'metrics_history_old'].filter((table) => tableExists(source, table));
 }
 
+const SETTINGS_KEYS = ['site_options', 'appearance_options'];
+const SETTINGS_DROPPED_FIELDS = ['jwt_secret', 'password', 'app_password', 'turnstile_secret_key'];
+
+function copySettings(source, target, sameFile) {
+  if (sameFile || !tableExists(source, 'settings')) return 0;
+  target.exec('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID');
+  const statement = target.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
+  let copied = 0;
+  for (const key of SETTINGS_KEYS) {
+    const row = source.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+    if (typeof row?.value !== 'string') continue;
+    let value = row.value;
+    try {
+      const parsed = JSON.parse(value);
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const field of SETTINGS_DROPPED_FIELDS) delete parsed[field];
+        value = JSON.stringify(parsed);
+      }
+    } catch {
+      // A row that is not JSON is copied as it is; the Worker's loader ignores what it cannot parse.
+    }
+    copied += Number(statement.run(key, value).changes);
+  }
+  return copied;
+}
+
 function* readHistoryTable(source, table, serverId, pageSize) {
   const columns = tableInfo(source, table).map((column) => column.name);
   const selected = columns.map(quoteIdentifier).join(', ');
@@ -332,6 +358,7 @@ try {
   const sameFile = options.source === options.target;
   target.exec(HISTORY_SCHEMA_SQL);
   const servers = ensureServersTable(source, target, sameFile);
+  const settingsCopied = copySettings(source, target, sameFile);
   const history = migrateHistory(source, target, options);
   const serversUpdated = seedLastSeen(source, target, historyTables(source));
   console.log(JSON.stringify({
@@ -339,6 +366,7 @@ try {
     pageSize: options.pageSize,
     serversCreated: servers.created,
     serversInserted: servers.copied,
+    settingsCopied,
     serversUpdated,
     ...history,
   }));

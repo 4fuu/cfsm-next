@@ -85,3 +85,44 @@ test('migration is local, pages old history, seeds timestamps, and is idempotent
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('migration copies site settings into a separate target without the credentials', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'cfsm-migrate-settings-'));
+  const source = join(directory, 'old.sqlite');
+  const target = join(directory, 'new.sqlite');
+  const now = Date.UTC(2026, 11, 6, 12);
+  try {
+    seedDatabase(source, now);
+    const db = new DatabaseSync(source);
+    db.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)');
+    db.prepare('INSERT INTO settings VALUES (?, ?)').run('site_options', JSON.stringify({
+      is_public: 'true', notification_webhook_url: 'https://example.invalid/hook', jwt_secret: 'old-session-secret', password: 'old-password',
+    }));
+    db.prepare('INSERT INTO settings VALUES (?, ?)').run('appearance_options', JSON.stringify({ site_title: '4fu Servers', theme_options: { ping_style: 'blocks' } }));
+    db.close();
+
+    const result = spawnSync(process.execPath, ['scripts/migrate.mjs', '--source', source, '--target', target, '--now', String(now)], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal((JSON.parse(result.stdout) as { settingsCopied: number }).settingsCopied, 2);
+
+    const out = new DatabaseSync(target, { readOnly: true });
+    const site = JSON.parse((out.prepare("SELECT value FROM settings WHERE key = 'site_options'").get() as { value: string }).value) as Record<string, unknown>;
+    const appearance = JSON.parse((out.prepare("SELECT value FROM settings WHERE key = 'appearance_options'").get() as { value: string }).value) as Record<string, unknown>;
+    assert.equal(site.notification_webhook_url, 'https://example.invalid/hook');
+    assert.equal(appearance.site_title, '4fu Servers');
+    for (const field of ['jwt_secret', 'password', 'app_password']) assert.ok(!(field in site), `${field} must not be carried over`);
+    out.close();
+
+    const again = spawnSync(process.execPath, ['scripts/migrate.mjs', '--source', source, '--target', target, '--now', String(now)], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+    });
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal((JSON.parse(again.stdout) as { settingsCopied: number }).settingsCopied, 0);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
