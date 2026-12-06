@@ -2,11 +2,23 @@ import { useEffect, useMemo, useState } from 'react'
 
 import { Card } from '../glyphscape/components/ui/card.tsx'
 import { ServerIcon } from '../glyphscape/components/icons.tsx'
-import { percent, rate } from '../glyphscape/lib/format.ts'
 import type { LiveServer } from '../../shared/types.ts'
 import { t } from './i18n.ts'
 import type { Lang } from './types.ts'
 import { Button } from './ui.tsx'
+
+const RATE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+
+function rate(value: number): string {
+  if (!value || value < 1) return '0 B/s'
+  const unit = Math.min(Math.floor(Math.log(value) / Math.log(1024)), RATE_UNITS.length - 1)
+  const scaled = value / 1024 ** unit
+  return `${scaled.toFixed(unit === 0 ? 0 : 1)} ${RATE_UNITS[unit]}/s`
+}
+
+function percent(used: number, total: number): number {
+  return total > 0 ? (used / total) * 100 : 0
+}
 
 function age(ts: number, now?: number): string {
   if (!now || !ts) return '—'
