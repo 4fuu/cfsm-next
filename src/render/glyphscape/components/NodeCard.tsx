@@ -82,6 +82,16 @@ const StatusBadge = memo(function StatusBadge({ word, label, full, tone }: { wor
   )
 })
 
+function seenAtUtc(ms: number, now: number): string {
+  const then = new Date(ms)
+  const today = new Date(now)
+  const pad = (n: number) => String(n).padStart(2, "0")
+  const clock = `${pad(then.getUTCHours())}:${pad(then.getUTCMinutes())}`
+  if (then.toISOString().slice(0, 10) === today.toISOString().slice(0, 10)) return clock
+  const date = `${pad(then.getUTCMonth() + 1)}/${pad(then.getUTCDate())} ${clock}`
+  return then.getUTCFullYear() === today.getUTCFullYear() ? date : `${then.getUTCFullYear()}/${date}`
+}
+
 /**
  * Laid over an offline card's figures, which are blurred into a skeleton: the
  * last reading would pass for a live one. Says how long the node has been down
@@ -95,6 +105,11 @@ function OfflineVeil({ node }: { node: Node }) {
   const since = useMemo(() => ({ down: sinceSeen(node), at: Date.now() }), [node])
   const [now, setNow] = useState(since.at)
   const down = since.down + Math.max(0, now - since.at) / 1000
+  const seenNow = (node.last_seen + (node.last_seen_ago ?? 0)) * 1000
+  const [lastSeen, setLastSeen] = useState(() => node.last_seen > 0 ? seenAtUtc(node.last_seen * 1000, seenNow) : "")
+  useEffect(() => {
+    setLastSeen(seenAt(node.last_seen * 1000))
+  }, [node.last_seen, seenNow])
   useEffect(() => {
     const timer = setTimeout(() => setNow(Date.now()), 60_000 - ((down * 1000) % 60_000) + 50)
     return () => clearTimeout(timer)
@@ -107,7 +122,7 @@ function OfflineVeil({ node }: { node: Node }) {
         {down >= 60 ? t("离线 {v}", { v: uptime(down) }) : t("离线")}
       </span>
       {node.last_seen > 0 && (
-        <span className="tnum text-xs text-muted-foreground">{t("最后上报 {v}", { v: seenAt(node.last_seen * 1000) })}</span>
+        <span className="tnum text-xs text-muted-foreground">{t("最后上报 {v}", { v: lastSeen })}</span>
       )}
       </div>
     </div>
@@ -248,6 +263,8 @@ export const NodeCard = memo(function NodeCard({ node, price, remarks, rates, pr
   const showTf = node.sysConfig?.show_tf !== false
   const offline = !node.online && deployed(node)
   const status = statusOf(node)
+  const [hydrated, setHydrated] = useState(false)
+  useEffect(() => setHydrated(true), [])
 
   return (
     <Card
@@ -343,7 +360,7 @@ export const NodeCard = memo(function NodeCard({ node, price, remarks, rates, pr
               {t("累计")} {bytes(node.total_tx)}
             </span>
           </div>
-          {node.unlock && <UnlockStrip info={node.unlock} className="mt-2.5" />}
+          {node.unlock && <UnlockStrip info={hydrated ? node.unlock : { ...node.unlock, at: 0 }} className="mt-2.5" />}
           <CardPing node={node} onOpen={onOpen} />
           </div>
           {offline && <OfflineVeil node={node} />}
