@@ -8,16 +8,18 @@ import {
   CHART_MARGIN, isDense, PALETTE, pct, Placeholder, RING, Swatch, axisWidth, binaryAxis, useNarrow,
 } from "@/components/detail/chart"
 import type { Node } from "@/lib/api"
-import { fetchServerHistory } from "@/lib/cfsmApi"
+import { getCfsmCarriers } from "@/lib/cfsmAdapter"
+import { httpRequest } from "@/lib/cfsmHttp"
 import { getLang, t, tk } from "@/lib/i18n"
-import { mapHistoryToGlyphscape, type MappedHistory } from "@/lib/cfsmAdapter"
+import { HISTORY_RANGES, type HistoryResponse } from "../../../shared/types.ts"
+import { insertGaps, mapHistory, type DetailHistory, type DetailMetricRow } from "./detail/history"
 import { PingConfig, PingSummaryLines, buildNodeProbeLines } from "@/components/CardPing"
 import { RouteBadge, RouteStrip } from "@/components/RouteBadge"
 import { UnlockTable } from "@/components/UnlockBadges"
 import { convert, remaining, type Rates } from "@/lib/cost"
 import {
-  axisTop, bytes, cfsmWindows, cycle, despike, quarters, rollingMean, cpuName, FOREVER, money, pair,
-  RATE_FLOOR, sinceSeen, snugRateAxis, withGaps,
+  axisTop, bytes, cycle, despike, quarters, rollingMean, cpuName, FOREVER, money, pair,
+  RATE_FLOOR, sinceSeen, withGaps,
 } from "@/lib/format"
 
 const TABS = [
@@ -26,13 +28,52 @@ const TABS = [
 ] as const
 type TabKey = (typeof TABS)[number]["key"]
 
-type Loaded = { nodeId: string; hours: number; attempt: number; history: MappedHistory; failed: string; at: number }
+type Loaded = { nodeId: string; hours: number; attempt: number; history: DetailHistory; failed: string }
 
-const EMPTY: MappedHistory = { metrics: [], ping: [], probes: {}, rows: [] }
+const EMPTY: DetailHistory = { metrics: [], ping: [], probes: {}, loss: {}, step: 0, resolution: "raw", gaps: [] }
 
 const UPTIME_SLICES = 96
 const UPTIME_SLICES_NARROW = 48
 const LATENCY_HEIGHT = "h-[clamp(18rem,45svh,28rem)]"
+
+function resolutionLabel(history: DetailHistory): string {
+  const lang = getLang()
+  if (history.resolution === "raw") return lang === "en" ? "Raw samples" : lang === "zh-TW" ? "原始樣本" : "原始样本"
+  const minutes = history.step / 60
+  const value = minutes >= 60 && minutes % 60 === 0 ? minutes / 60 : minutes
+  const unit = minutes >= 1440 && minutes % 1440 === 0 ? "day" : minutes >= 60 && minutes % 60 === 0 ? "hour" : "minute"
+  if (lang === "en") return `${value}-${unit} averages`
+  if (lang === "zh-TW") return `${value} ${unit === "day" ? "天" : unit === "hour" ? "小時" : "分鐘"}平均值`
+  return `${value} ${unit === "day" ? "天" : unit === "hour" ? "小时" : "分钟"}平均值`
+}
+
+const rateRung = (index: number) => 1024 ** Math.floor(index / 3) * 10 ** (index % 3)
+
+function rateRungs(low: number, high: number): [number, number] {
+  let bottom = 3
+  while (rateRung(bottom + 1) <= Math.min(low, high)) bottom++
+  let top = bottom + 1
+  while (rateRung(top) < high) top++
+  return [bottom, top]
+}
+
+function rateTicks(bottom: number, top: number): number[] {
+  const step = Math.ceil((top - bottom) / 5)
+  const ticks: number[] = []
+  for (let i = top; i >= bottom; i -= step) ticks.unshift(rateRung(i))
+  return ticks
+}
+
+function snugRateAxis(low: number, high: number, narrow: boolean): { domain: [number, number]; ticks: number[] } {
+  const [bottom, top] = rateRungs(low, high)
+  const below = rateRung(top - 1)
+  const times = top - 1 > bottom ? [2, 5].find((k) => below * k >= high * 1.1) : undefined
+  if (times === undefined) {
+    return { domain: [rateRung(bottom), rateRung(top)], ticks: rateTicks(bottom, top) }
+  }
+  const ticks = rateTicks(bottom, top - 1)
+  return { domain: [rateRung(bottom), below * times], ticks: times === 5 && !narrow ? [...ticks, below * 5] : ticks }
+}
 
 function windowOf(last: number | undefined, hours: number, step: number | undefined, gone: number): [number, number] {
   const end = last === undefined ? 0 : last + gone * (step ?? 0) * 1_000
@@ -86,7 +127,8 @@ const RESOURCE_KEYS = ["cpu", "mem_used", "swap_used", "rx", "tx", "disk_used", 
 
 export function NodeDetail({
   node,
-  allowLongHistory,
+  initialHistory,
+  initialHours,
   price,
   rates,
   primary,
@@ -97,6 +139,8 @@ export function NodeDetail({
   onTab
 }: {
   node: Node
+  initialHistory?: HistoryResponse
+  initialHours?: number
   allowLongHistory: boolean
   price: boolean
   rates: Rates
@@ -107,7 +151,12 @@ export function NodeDetail({
   tab?: TabKey
   onTab?: (tab: TabKey) => void
 }) {
-  const ranges = useMemo(() => cfsmWindows(allowLongHistory), [allowLongHistory])
+  const ranges = HISTORY_RANGES
+  const startHours = initialHours ?? initialHistory?.hours ?? ranges[0].hours
+  const initialMapped = useMemo(
+    () => initialHistory && initialHistory.id === node.rawId ? mapHistory(initialHistory, getCfsmCarriers(node.siteConfig)) : null,
+    [initialHistory, node.rawId, node.siteConfig],
+  )
   const [localTab, setLocalTab] = useState<TabKey>(controlledTab ?? "resources")
   const tab = controlledTab ?? localTab
   const setTab = useCallback((next: TabKey) => {
@@ -115,94 +164,91 @@ export function NodeDetail({
     onTab?.(next)
   }, [onTab])
 
-  const [chartsMounted, setChartsMounted] = useState(false)
-  useEffect(() => {
-    const id = requestAnimationFrame(() => setChartsMounted(true))
-    return () => cancelAnimationFrame(id)
-  }, [])
-
-  // Default window 0.167 hours (10m) per theme-develop.md
-  const [picked, setPicked] = useState({ resources: 0.167, latency: 0.167 })
+  const [picked, setPicked] = useState({ resources: startHours, latency: startHours })
   const rawHours = picked[tab]
-  const hours = ranges.some((r) => r.hours === rawHours) ? rawHours : 0.167
+  const hours = ranges.some((r) => r.hours === rawHours) ? rawHours : startHours
 
   const [smooth, setSmooth] = useState(false)
   const [hiddenProbes, setHiddenProbes] = useState<number[]>([])
-  const cache = useRef<Partial<Record<TabKey, Loaded>>>({})
-  const requests = useRef(new Map<string, Promise<MappedHistory | string>>())
-  const [loaded, setLoaded] = useState<Partial<Record<TabKey, Loaded>>>({})
+  const [loaded, setLoaded] = useState<Loaded | null>(() => initialMapped
+    ? { nodeId: node.id, hours: startHours, attempt: 0, history: initialMapped, failed: "" }
+    : null)
   const [attempt, setAttempt] = useState(0)
   const [, startDrawing] = useTransition()
   const narrow = useNarrow()
 
-  const entry = loaded[tab]
-  const current = entry?.nodeId === node.id ? entry : undefined
+  useEffect(() => {
+    setPicked({ resources: startHours, latency: startHours })
+    setAttempt(0)
+    setLoaded(initialMapped ? { nodeId: node.id, hours: startHours, attempt: 0, history: initialMapped, failed: "" } : null)
+  }, [node.id, startHours, initialHistory, initialMapped])
+
+  const current = loaded?.nodeId === node.id ? loaded : undefined
   const data = current?.history ?? null
   const shownHours = current?.hours ?? hours
   const failed = current?.failed ?? ""
   const stale = !!current && (current.hours !== hours || current.attempt !== attempt)
 
   const area = useRef<HTMLDivElement>(null)
-  const [width, setWidth] = useState(0)
+  const [size, setSize] = useState({ width: 0, desktop: false })
   useLayoutEffect(() => {
     const el = area.current
     if (!el) return
-    const measure = () => setWidth(Math.round(el.clientWidth / 8) * 8)
+    const measure = () => setSize((was) => {
+      const width = Math.round(el.clientWidth / 8) * 8
+      const desktop = window.innerWidth >= 1024
+      return was.width === width && was.desktop === desktop ? was : { width, desktop }
+    })
     measure()
     const watch = new ResizeObserver(measure)
     watch.observe(el)
     return () => watch.disconnect()
   }, [])
 
-  const panelWidth = tab === "resources" && innerWidth >= 1024 ? (width - 40) / 2 : width
+  const panelWidth = tab === "resources" && size.desktop ? (size.width - 40) / 2 : size.width
   const plot = Math.max(120, panelWidth - axisWidth(narrow) - CHART_MARGIN.right)
-  const widePlot = panelWidth === width ? null : Math.max(120, width - axisWidth(narrow) - CHART_MARGIN.right)
+  const widePlot = panelWidth === size.width ? null : Math.max(120, size.width - axisWidth(narrow) - CHART_MARGIN.right)
 
-  // Fetch /api/history/all only on open, range switch, or retry — never on a timer.
   useEffect(() => {
     let active = true
-    const cached = cache.current[tab]
-    if (cached && cached.nodeId === node.id && cached.hours === hours && cached.attempt === attempt) {
+    const settle = (history: DetailHistory, failMsg = "") => {
+      if (!active) return
+      startDrawing(() => setLoaded({ nodeId: node.id, hours, attempt, history, failed: failMsg }))
+    }
+    if (initialMapped && hours === startHours && attempt === 0) {
+      if (current?.history !== initialMapped) settle(initialMapped)
       return
     }
-
-    const settle = (history: MappedHistory, failMsg = "") => {
-      if (!active) return
-      const next = {
-        ...cache.current,
-        [tab]: { nodeId: node.id, hours, attempt, history, failed: failMsg, at: Date.now() },
-      }
-      cache.current = next
-      startDrawing(() => setLoaded(next))
-    }
-
-    // One response carries both tabs' series, so a request is shared by node, range
-    // and attempt: opening the other tab at the same range, or an effect re-run
-    // while it is in flight, reuses it instead of reading the history again.
-    const key = `${node.id}\0${hours}\0${attempt}`
-    let request = requests.current.get(key)
-    if (!request) {
-      request = fetchServerHistory(node.rawId, hours, node.apiBase, turnstileEnabled, {
+    void httpRequest<HistoryResponse>(
+      "GET",
+      node.apiBase,
+      `/api/history?id=${encodeURIComponent(node.rawId)}&hours=${hours}`,
+      undefined,
+      {
+        includeAuth: true,
+        includeTurnstile: turnstileEnabled,
+        includeTurnstileToken: turnstileEnabled,
+        includeTurnstileVerified: turnstileEnabled,
+        timeoutMs: 20000,
         onUnauthorized,
         onForbidden,
+      },
+    )
+      .then((res) => {
+        if (res.error || !res.data || !Array.isArray(res.data.points)) {
+          settle(EMPTY, res.error || tk("无法读取历史数据"))
+          return
+        }
+        settle(mapHistory(res.data, getCfsmCarriers(node.siteConfig)))
       })
-        .then((res): MappedHistory | string =>
-          res.error || !Array.isArray(res.data)
-            ? res.error || tk("无法读取历史数据")
-            : mapHistoryToGlyphscape(res.data, node, node.siteConfig),
-        )
-        .catch((e: Error) => e.message || tk("网络异常"))
-      requests.current.set(key, request)
-    }
-    void request.then((result) => (typeof result === "string" ? settle(EMPTY, result) : settle(result)))
-
+      .catch((error: unknown) => settle(EMPTY, error instanceof Error && error.message ? error.message : tk("网络异常")))
     return () => {
       active = false
     }
-  }, [node.id, node.rawId, node.apiBase, hours, tab, attempt, turnstileEnabled, onUnauthorized, onForbidden])
+  }, [node.id, node.rawId, node.apiBase, node.siteConfig, hours, attempt, turnstileEnabled, onUnauthorized, onForbidden, initialMapped, startHours])
 
   const shownKey = current ? `${tab}:${current.nodeId}:${current.hours}:${current.attempt}` : ""
-  const [painted, setPainted] = useState("")
+  const [painted, setPainted] = useState(shownKey)
   useEffect(() => {
     if (!shownKey) return
     let second = 0
@@ -215,10 +261,10 @@ export function NodeDetail({
     }
   }, [shownKey])
 
-  const [drawnStage, setDrawnStage] = useState("")
+  const [drawnStage, setDrawnStage] = useState(shownKey)
   const [zoomSlot, setZoomSlot] = useState<HTMLElement | null>(null)
 
-  const floorKey = `${node.id}:${width}`
+  const floorKey = `${node.id}:${size.width}`
   const [floor, setFloor] = useState({ key: "", height: 0 })
   const region = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
@@ -279,21 +325,36 @@ export function NodeDetail({
   )
   const probeOrder = useMemo(() => pingSeries.map((s) => s.id), [pingSeries])
 
+  const gapSpans = useMemo(
+    () => (data?.gaps ?? []).map((gap) => ({ from: gap.from * 1_000, to: gap.to * 1_000 })),
+    [data],
+  )
+
   const metricRows = useMemo(() => {
     const lift = (v: number) => Math.max(v, RATE_FLOOR)
-    return (data?.metrics ?? []).map((p) => ({
-      ...p,
-      ts: p.ts * 1_000,
-      cpu_band: [p.cpu, p.cpu],
-      rx: lift(p.net_rx),
-      tx: lift(p.net_tx),
-      rx_band: [lift(p.net_rx), lift(p.net_rx)],
-      tx_band: [lift(p.net_tx), lift(p.net_tx)],
-    }))
+    return (data?.metrics ?? []).map((p) => {
+      const row: DetailMetricRow & {
+        cpu_band?: [number, number]
+        rx?: number
+        tx?: number
+        rx_band?: [number, number]
+        tx_band?: [number, number]
+      } = { ...p, ts: p.ts * 1_000 }
+      if (p.cpu !== undefined) row.cpu_band = [p.cpu, Math.max(p.cpu, p.cpu_max ?? p.cpu)]
+      if (p.net_rx !== undefined) {
+        row.rx = lift(p.net_rx)
+        row.rx_band = [row.rx, lift(Math.max(p.net_rx, p.net_rx_max ?? p.net_rx))]
+      }
+      if (p.net_tx !== undefined) {
+        row.tx = lift(p.net_tx)
+        row.tx_band = [row.tx, lift(Math.max(p.net_tx, p.net_tx_max ?? p.net_tx))]
+      }
+      return row
+    })
   }, [data])
 
   const { chartRows, solo } = useMemo(() => {
-    const rows = withGaps(metricRows) as Record<string, unknown>[]
+    const rows = withGaps(insertGaps(metricRows, gapSpans)) as Record<string, unknown>[]
     const soloSet = new Set<string>()
     const has = (r: Record<string, unknown> | undefined, k: string) => r?.[k] !== undefined && r[k] !== null
     rows.forEach((r, i) => {
@@ -305,26 +366,42 @@ export function NodeDetail({
       }
     })
     return { chartRows: rows as { ts: number }[], solo: soloSet }
+  }, [metricRows, gapSpans])
+
+  const peak = useMemo(() => {
+    let cpu: number | null = null
+    let rx = 0
+    let tx = 0
+    for (const row of metricRows) {
+      cpu = Math.max(cpu ?? 0, row.cpu_max ?? row.cpu ?? 0)
+      rx = Math.max(rx, row.net_rx_max ?? row.net_rx ?? 0)
+      tx = Math.max(tx, row.net_tx_max ?? row.net_tx ?? 0)
+    }
+    return { cpu, net: rx || tx ? { rx, tx } : null }
   }, [metricRows])
 
-  const peak = useMemo(() => ({ cpu: null, net: null }), [])
-
   const axes = useMemo(() => {
-    const max = (pick: (m: (typeof metricRows)[number]) => number) =>
-      metricRows.reduce((hi, item) => Math.max(hi, pick(item)), 0)
-    const cpu = axisTop(max((item) => item.cpu_band[1]), 4, 100)
-    const mem = Math.max(node.mem_total, max((item) => item.swap_used ?? 0))
+    const max = (pick: (m: (typeof metricRows)[number]) => number | undefined) =>
+      metricRows.reduce((hi, item) => Math.max(hi, pick(item) ?? 0), 0)
+    const cpu = axisTop(max((item) => item.cpu_band?.[1]), 4, 100)
+    const mem = Math.max(node.mem_total, max((item) => item.swap_used))
     const counts = axisTop(max((item) => Math.max(item.tcp ?? 0, item.udp ?? 0, item.procs ?? 0)), 8, Infinity)
+    let low = Infinity
+    let high = 0
+    for (const item of metricRows) {
+      for (const value of [item.rx, item.tx, item.rx_band?.[1], item.tx_band?.[1]]) {
+        if (value === undefined) continue
+        low = Math.min(low, value)
+        high = Math.max(high, value)
+      }
+    }
     return {
       cpu: { domain: [0, cpu], ticks: quarters(cpu) },
       mem: binaryAxis(mem),
       counts: { domain: [0, counts], ticks: quarters(counts) },
-      rate: snugRateAxis(
-        metricRows.reduce((lo, item) => Math.min(lo, item.rx, item.tx), Infinity),
-        max((item) => Math.max(item.rx_band[1], item.tx_band[1])),
-      ),
+      rate: snugRateAxis(Number.isFinite(low) ? low : RATE_FLOOR, high, narrow),
     }
-  }, [metricRows, node.mem_total])
+  }, [metricRows, node.mem_total, narrow])
 
   const has = useMemo(() => {
     const rows = data?.metrics ?? []
@@ -390,15 +467,20 @@ export function NodeDetail({
         row[`s${s.id}`] = smoothed[i]
         row[`m${s.id}`] = trend[i]
         row[`l${s.id}`] = p.loss ?? 0
-        row[`b${s.id}`] = p.latency === null ? null : [p.latency, p.latency]
-        row[`c${s.id}`] = smoothed[i] === null ? null : [smoothed[i]!, smoothed[i]!]
+        row[`b${s.id}`] = p.latency === null ? null : [p.latency, Math.max(p.latency, p.max ?? p.latency)]
+        row[`c${s.id}`] = smoothed[i] === null || p.latency === null
+          ? null
+          : [smoothed[i]!, Math.max(smoothed[i]!, p.max ?? p.latency)]
         rows.set(p.ts, row)
       })
     }
-    return [...rows.values()].sort((a, b) => a.ts - b.ts)
-  }, [pingSeries])
+    return insertGaps([...rows.values()].sort((a, b) => a.ts - b.ts), gapSpans)
+  }, [pingSeries, gapSpans])
 
-  const lastPing = pingRows.length ? pingRows[pingRows.length - 1].ts : undefined
+  const lastPing = pingSeries.reduce((last, series) => {
+    for (const point of series.points) last = Math.max(last, point.ts * 1_000)
+    return last
+  }, 0) || undefined
   const latencyWindow = useMemo(
     () => windowOf(lastPing, shownHours, step, gone),
     [lastPing, shownHours, step, gone],
@@ -609,6 +691,7 @@ export function NodeDetail({
               </button>
             ))}
           </div>
+          {data && <span className="text-xs text-muted-foreground">{resolutionLabel(data)}</span>}
           {tab === "latency" && (
             <button
               type="button"
@@ -643,7 +726,7 @@ export function NodeDetail({
         style={minHeight ? { minHeight } : undefined}
       >
         <div ref={content}>
-          {!data || !chartsMounted ? (
+          {!data ? (
             tab === "latency" ? (
               <div className="space-y-3" aria-busy>
                 <Skeleton className={`${LATENCY_HEIGHT} w-full`} />

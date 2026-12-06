@@ -161,7 +161,7 @@ function afterIdle(run: () => void): () => void {
  * a frame of its own, and the page can answer a click between them.
  */
 function useStages<T>(value: T, count: number): (T | undefined)[] {
-  const [shown, setShown] = useState<(T | undefined)[]>(() => Array(count).fill(undefined))
+  const [shown, setShown] = useState<(T | undefined)[]>(() => Array(count).fill(value))
   const next = shown.findIndex((v) => v !== value)
   useEffect(() => {
     if (next < 0) return
@@ -403,9 +403,11 @@ const CountsPanel = memo(function CountsPanel({ d }: { d: Draw }) {
  * and plain numbers, so the live push every two seconds -- a new `node` with the
  * same totals -- re-renders the facts above and not these.
  *
- * Drawn in stages (see `useStages`): the strip and CPU in the commit that
- * brings the answer, then memory, network, disk and the counts, one at a time. Until its turn a panel keeps the previous answer, or on its
- * first draw a skeleton of its size, so nothing below it moves. `onDrawn`
+ * The first answer is drawn in the server markup and its first client render.
+ * Later answers are drawn in stages (see `useStages`): the strip and CPU in the
+ * commit that brings the answer, then memory, network, disk and the counts, one
+ * at a time. Until its turn a panel keeps the previous answer, or on its first
+ * draw a skeleton of its size, so nothing below it moves. `onDrawn`
  * hears once the last panel holds the answer, which is when the page undims.
  *
  * `window` is the span the history was asked for, `plot` the width in pixels of
