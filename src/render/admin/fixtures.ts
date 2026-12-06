@@ -73,9 +73,10 @@ function server(overrides: Partial<LiveServer> = {}): LiveServer {
     boot_time: String(DEMO_NOW - 86_400_000 * 12),
     ip_v4: '203.0.113.10',
     ip_v6: '',
-    ping: { ct: 12, cu: 18, cm: 22, bd: false, node_1: false, node_2: false, node_3: false, node_4: false },
-    loss: { ct: 0, cu: 0, cm: 0, bd: false, node_1: false, node_2: false, node_3: false, node_4: false },
-    latency_window: [],
+    ping_ct: 12, ping_cu: 18, ping_cm: 22, ping_bd: false, ping_node_1: false, ping_node_2: false, ping_node_3: false, ping_node_4: false,
+    loss_ct: 0, loss_cu: 0, loss_cm: 0, loss_bd: false, loss_node_1: false, loss_node_2: false, loss_node_3: false, loss_node_4: false,
+    ping: [],
+    loss: [],
     ...overrides,
   }
 }

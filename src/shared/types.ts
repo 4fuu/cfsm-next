@@ -181,14 +181,32 @@ export interface LiveMetrics {
 }
 
 /** What the Hub broadcasts and what the pages render. */
-export interface LiveServer extends ServerMeta, LiveMetrics {
+export interface LiveServer extends ServerMeta, Omit<LiveMetrics, 'ping' | 'loss'> {
   agent_version: string;
   last_updated: number;
   timestamp: number;
   last_seen_ts: number;
   is_online: boolean;
+  /** Flat latency per probe, as the public API has always returned it. */
+  ping_ct: ProbeValue;
+  ping_cu: ProbeValue;
+  ping_cm: ProbeValue;
+  ping_bd: ProbeValue;
+  ping_node_1: ProbeValue;
+  ping_node_2: ProbeValue;
+  ping_node_3: ProbeValue;
+  ping_node_4: ProbeValue;
+  loss_ct: ProbeValue;
+  loss_cu: ProbeValue;
+  loss_cm: ProbeValue;
+  loss_bd: ProbeValue;
+  loss_node_1: ProbeValue;
+  loss_node_2: ProbeValue;
+  loss_node_3: ProbeValue;
+  loss_node_4: ProbeValue;
   /** Recent latency/loss points for the card, newest last. */
-  latency_window: LatencyPoint[];
+  ping: LatencyPoint[];
+  loss: LatencyPoint[];
 }
 
 export interface ServerStats {
@@ -219,8 +237,17 @@ export interface SysConfig {
   latency_window?: { points: number; hours: number };
 }
 
+/** The samples of a server's last report, as the public API replays them. */
+export interface LatestReportUpdate {
+  serverId: string;
+  reportTs: number;
+  reportAgeMs: number;
+  samples: Array<{ ts: number; data: Record<string, unknown> }>;
+}
+
 export interface ServersResponse {
   servers: LiveServer[];
+  latestReportUpdates?: LatestReportUpdate[];
   stats: ServerStats;
   regionStats?: Record<string, number>;
   sysConfig?: SysConfig;

@@ -8,12 +8,12 @@ import { cfsmWindows } from '../glyphscape/lib/format.ts'
 import { requestedLang } from '../server-impl.tsx'
 
 describe('frontend data adapters', () => {
-  it('maps Hub ping, loss and latency windows to the theme server shape', () => {
+  it('passes the API ping, loss and latency windows through to the theme server shape', () => {
     const server = liveServerToServer(FIXTURE_SERVERS[0]!)
-    expect(server.ping_ct).toBe(FIXTURE_SERVERS[0]!.ping.ct)
-    expect(server.loss_ct).toBe(FIXTURE_SERVERS[0]!.loss.ct)
-    expect(server.ping).toEqual(FIXTURE_SERVERS[0]!.latency_window)
-    expect(server.loss).toEqual([])
+    expect(server.ping_ct).toBe(FIXTURE_SERVERS[0]!.ping_ct)
+    expect(server.loss_ct).toBe(FIXTURE_SERVERS[0]!.loss_ct)
+    expect(server.ping).toEqual(FIXTURE_SERVERS[0]!.ping)
+    expect(server.loss).toEqual(FIXTURE_SERVERS[0]!.loss)
   })
 
   it('maps flattened history disk fields to the theme row shape', () => {

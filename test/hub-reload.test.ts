@@ -121,17 +121,56 @@ test('a fresh Hub restores the checkpoint latest sample and online state', async
 
   const restarted = new Hub(ctx, env);
   const response = await restarted.fetch(new Request('https://hub/state'));
-  const body = await response.json() as { servers: Array<{ id: string; cpu: number; ram_used: number; net_in_speed: number; is_online: boolean; last_seen_ts: number; ping: { ct: number | null } }> };
+  const body = await response.json() as { servers: Array<{ id: string; cpu: number; ram_used: number; net_in_speed: number; is_online: boolean; last_seen_ts: number; ping_ct: number | null; loss_ct: number | null; ping: Array<{ ct?: number | null }> }> };
   const reported = body.servers.find((server) => server.id === 'reported');
   const never = body.servers.find((server) => server.id === 'never');
   assert.equal(reported?.cpu, 42.5);
   assert.equal(reported?.ram_used, 512);
   assert.equal(reported?.net_in_speed, 1234);
-  assert.equal(reported?.ping.ct, 154);
+  assert.equal(reported?.ping_ct, 154);
+  assert.equal(reported?.ping.at(-1)?.ct, 154);
+  assert.equal(reported?.loss_ct, 0);
   assert.equal(reported?.is_online, true);
   assert.ok((reported?.last_seen_ts ?? 0) >= now);
   assert.equal(never?.is_online, false);
   assert.equal(never?.cpu, 0);
+});
+
+test('a report is served in the public API shape, with flat probes, windows and the replay batch', async () => {
+  const Hub = await loadHub();
+  const db = new D1Adapter();
+  const env = { DB: db as unknown as D1Database, API_SECRET: 'reload-secret' };
+  const storage = new ObjectStorage();
+  db.db.prepare('INSERT INTO servers (id, name) VALUES (?, ?)').run('reported', 'Reported');
+  const ctx = { storage, getWebSockets: () => [] };
+  const hub = new Hub(ctx, env);
+  const now = Date.now();
+  const report = await hub.fetch(new Request('https://hub/update', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id: 'reported', secret: 'reload-secret', samples: [
+      { ts: now - 60_000, metrics: { cpu: 10, ram_total: 1024, ram_used: 400, ping_ct: 150, loss_ct: 0 } },
+      { ts: now, metrics: { cpu: 20, ram_total: 1024, ram_used: 512, ping_ct: 154, ping_cu: 171, loss_ct: 0, loss_cu: 100 } },
+    ] }),
+  }));
+  assert.equal(report.status, 200);
+
+  const body = await (await hub.fetch(new Request('https://hub/state'))).json() as {
+    servers: Array<Record<string, unknown>>;
+    latestReportUpdates: Array<{ serverId: string; reportTs: number; reportAgeMs: number; samples: Array<{ ts: number; data: Record<string, unknown> }> }>;
+  };
+  const server = body.servers[0]!;
+  assert.equal(server.ping_ct, 154);
+  assert.equal(server.ping_cu, 171);
+  assert.equal(server.ping_bd, false);
+  assert.equal(server.loss_cu, 100);
+  assert.deepEqual((server.ping as Array<{ ts: number; ct?: number }>).map((point) => point.ct), [150, 154]);
+  assert.deepEqual((server.loss as Array<{ ts: number; cu?: number | false }>).map((point) => point.cu), [false, 100]);
+  const update = body.latestReportUpdates[0]!;
+  assert.equal(update.serverId, 'reported');
+  assert.equal(update.samples.length, 2);
+  assert.equal(update.samples[1]!.data.cpu, 20);
+  assert.equal(update.samples[1]!.data.ping_ct, 154);
 });
 
 test('a fresh Hub with imported raw chunks restores metrics and static facts while offline', async () => {
@@ -164,7 +203,7 @@ test('a fresh Hub with imported raw chunks restores metrics and static facts whi
   const body = await response.json() as { servers: Array<{
     id: string; cpu: number; ram_used: number; ram_total: number; disk_total: number; cpu_cores: number;
     os: string; arch: string; agent_version: string; net_in_speed: number; is_online: boolean;
-    last_updated: number; last_seen_ts: number; ping: { ct: number | null };
+    last_updated: number; last_seen_ts: number; ping_ct: number | null; ping: Array<{ ct?: number | null }>;
   }> };
   const imported = body.servers.find((server) => server.id === 'imported');
   const never = body.servers.find((server) => server.id === 'never');
@@ -177,7 +216,8 @@ test('a fresh Hub with imported raw chunks restores metrics and static facts whi
   assert.equal(imported?.arch, 'amd64');
   assert.equal(imported?.agent_version, 'v1.1.4');
   assert.equal(imported?.net_in_speed, 1_002);
-  assert.equal(imported?.ping.ct, 152);
+  assert.equal(imported?.ping_ct, 152);
+  assert.equal(imported?.ping.at(-1)?.ct, 152);
   assert.equal(imported?.is_online, false);
   assert.equal(imported?.last_updated, hour + 180_000);
   assert.equal(imported?.last_seen_ts, hour + 180_000);

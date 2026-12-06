@@ -77,27 +77,24 @@ export const FIXTURE_SERVERS: LiveServer[] = [
     "agent_version": "v1.1.4",
     "boot_time": "1796361227410",
     "last_updated": 1796567493530,
-    "ping": {
-      "ct": 154,
-      "cu": 175,
-      "cm": 187,
-      "bd": false,
-      "node_1": false,
-      "node_2": false,
-      "node_3": false,
-      "node_4": false
-    },
-    "loss": {
-      "ct": 0,
-      "cu": 0,
-      "cm": 0,
-      "bd": false,
-      "node_1": false,
-      "node_2": false,
-      "node_3": false,
-      "node_4": false
-    },
-    "latency_window": [
+    "ping_ct": 154,
+    "ping_cu": 175,
+    "ping_cm": 187,
+    "ping_bd": false,
+    "ping_node_1": false,
+    "ping_node_2": false,
+    "ping_node_3": false,
+    "ping_node_4": false,
+    "loss_ct": 0,
+    "loss_cu": 0,
+    "loss_cm": 0,
+    "loss_bd": false,
+    "loss_node_1": false,
+    "loss_node_2": false,
+    "loss_node_3": false,
+    "loss_node_4": false,
+    "loss": [],
+    "ping": [
       {
         "ts": 1796560305247,
         "ct": 153,
@@ -295,27 +292,24 @@ export const FIXTURE_SERVERS: LiveServer[] = [
     "agent_version": "v1.1.4",
     "boot_time": "1795415264425",
     "last_updated": 1796567492883,
-    "ping": {
-      "ct": 151,
-      "cu": 170,
-      "cm": 191,
-      "bd": false,
-      "node_1": false,
-      "node_2": false,
-      "node_3": false,
-      "node_4": false
-    },
-    "loss": {
-      "ct": 0,
-      "cu": 0,
-      "cm": 0,
-      "bd": false,
-      "node_1": false,
-      "node_2": false,
-      "node_3": false,
-      "node_4": false
-    },
-    "latency_window": [
+    "ping_ct": 151,
+    "ping_cu": 170,
+    "ping_cm": 191,
+    "ping_bd": false,
+    "ping_node_1": false,
+    "ping_node_2": false,
+    "ping_node_3": false,
+    "ping_node_4": false,
+    "loss_ct": 0,
+    "loss_cu": 0,
+    "loss_cm": 0,
+    "loss_bd": false,
+    "loss_node_1": false,
+    "loss_node_2": false,
+    "loss_node_3": false,
+    "loss_node_4": false,
+    "loss": [],
+    "ping": [
       {
         "ts": 1796560305247,
         "ct": 151,
@@ -513,27 +507,24 @@ export const FIXTURE_SERVERS: LiveServer[] = [
     "agent_version": "v1.1.4",
     "boot_time": "1796291118070",
     "last_updated": 1796567492650,
-    "ping": {
-      "ct": 9,
-      "cu": 6,
-      "cm": 28,
-      "bd": false,
-      "node_1": false,
-      "node_2": false,
-      "node_3": false,
-      "node_4": false
-    },
-    "loss": {
-      "ct": 0,
-      "cu": 0,
-      "cm": 0,
-      "bd": false,
-      "node_1": false,
-      "node_2": false,
-      "node_3": false,
-      "node_4": false
-    },
-    "latency_window": [
+    "ping_ct": 9,
+    "ping_cu": 6,
+    "ping_cm": 28,
+    "ping_bd": false,
+    "ping_node_1": false,
+    "ping_node_2": false,
+    "ping_node_3": false,
+    "ping_node_4": false,
+    "loss_ct": 0,
+    "loss_cu": 0,
+    "loss_cm": 0,
+    "loss_bd": false,
+    "loss_node_1": false,
+    "loss_node_2": false,
+    "loss_node_3": false,
+    "loss_node_4": false,
+    "loss": [],
+    "ping": [
       {
         "ts": 1796560305247,
         "ct": 9,
@@ -731,27 +722,24 @@ export const FIXTURE_SERVERS: LiveServer[] = [
     "agent_version": "v1.1.4",
     "boot_time": "1796467052540",
     "last_updated": 1796567492929,
-    "ping": {
-      "ct": 26,
-      "cu": 30,
-      "cm": 4,
-      "bd": false,
-      "node_1": false,
-      "node_2": false,
-      "node_3": false,
-      "node_4": false
-    },
-    "loss": {
-      "ct": 0,
-      "cu": 0,
-      "cm": 0,
-      "bd": false,
-      "node_1": false,
-      "node_2": false,
-      "node_3": false,
-      "node_4": false
-    },
-    "latency_window": [
+    "ping_ct": 26,
+    "ping_cu": 30,
+    "ping_cm": 4,
+    "ping_bd": false,
+    "ping_node_1": false,
+    "ping_node_2": false,
+    "ping_node_3": false,
+    "ping_node_4": false,
+    "loss_ct": 0,
+    "loss_cu": 0,
+    "loss_cm": 0,
+    "loss_bd": false,
+    "loss_node_1": false,
+    "loss_node_2": false,
+    "loss_node_3": false,
+    "loss_node_4": false,
+    "loss": [],
+    "ping": [
       {
         "ts": 1796560305247,
         "ct": 26,
@@ -949,27 +937,24 @@ export const FIXTURE_SERVERS: LiveServer[] = [
     "agent_version": "v1.1.4",
     "boot_time": "1795854962603",
     "last_updated": 1796567434065,
-    "ping": {
-      "ct": 31,
-      "cu": 35,
-      "cm": 46,
-      "bd": false,
-      "node_1": false,
-      "node_2": false,
-      "node_3": false,
-      "node_4": false
-    },
-    "loss": {
-      "ct": 0,
-      "cu": 0,
-      "cm": 0,
-      "bd": false,
-      "node_1": false,
-      "node_2": false,
-      "node_3": false,
-      "node_4": false
-    },
-    "latency_window": [
+    "ping_ct": 31,
+    "ping_cu": 35,
+    "ping_cm": 46,
+    "ping_bd": false,
+    "ping_node_1": false,
+    "ping_node_2": false,
+    "ping_node_3": false,
+    "ping_node_4": false,
+    "loss_ct": 0,
+    "loss_cu": 0,
+    "loss_cm": 0,
+    "loss_bd": false,
+    "loss_node_1": false,
+    "loss_node_2": false,
+    "loss_node_3": false,
+    "loss_node_4": false,
+    "loss": [],
+    "ping": [
       {
         "ts": 1796560305247,
         "ct": 31,
@@ -1158,7 +1143,7 @@ export const FIXTURE_SITE_CONFIG: SiteConfig = {
 export function withOffline(id: string, offlineForMs = 37 * 60_000): LiveServer[] {
   const seen = Date.now() - offlineForMs;
   return FIXTURE_SERVERS.map((s) => (s.id === id
-    ? { ...s, is_online: false, last_seen_ts: seen, last_updated: seen, timestamp: seen, latency_window: [] }
+    ? { ...s, is_online: false, last_seen_ts: seen, last_updated: seen, timestamp: seen, ping: [], loss: [] }
     : s));
 }
 

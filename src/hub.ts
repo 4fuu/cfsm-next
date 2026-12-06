@@ -9,7 +9,7 @@ import type { HistoryWriter } from './storage/api.ts';
 import { withD1Counters } from './counters.ts';
 import type { D1Counters } from './counters.ts';
 import { PROBE_KEYS } from './shared/types.ts';
-import type { ClientFrame, HubFrame, LatencyPoint, LiveMetrics, LiveServer } from './shared/types.ts';
+import type { ClientFrame, HubFrame, LatestReportUpdate, LatencyPoint, LiveMetrics, LiveServer, ProbeKey } from './shared/types.ts';
 import type { Env } from './index.ts';
 
 interface LiveState {
@@ -19,6 +19,9 @@ interface LiveState {
   lastUpdated: number;
   lastSeenTs: number;
   latencyWindow: LatencyPoint[];
+  lossWindow: LatencyPoint[];
+  /** The samples of the last report, for `/api/servers` replay. */
+  lastReport: { reportTs: number; samples: Array<{ ts: number; data: Record<string, unknown> }> } | null;
 }
 
 interface AgentAttachment {
@@ -43,12 +46,18 @@ const ALARM_MS = 300_000;
 const SERVER_METADATA_FLUSH_MS = 3_600_000;
 
 function emptyState(server: StoredServer): LiveState {
-  return { server, metrics: normalizeMetrics({}), agentVersion: '', lastUpdated: 0, lastSeenTs: server.last_seen_ts, latencyWindow: [] };
+  return { server, metrics: normalizeMetrics({}), agentVersion: '', lastUpdated: 0, lastSeenTs: server.last_seen_ts, latencyWindow: [], lossWindow: [], lastReport: null };
 }
 
 function latencyPoint(ts: number, metrics: LiveMetrics): LatencyPoint {
   const point: LatencyPoint = { ts };
   for (const key of PROBE_KEYS) point[key] = metrics.ping[key];
+  return point;
+}
+
+function lossPoint(ts: number, metrics: LiveMetrics): LatencyPoint {
+  const point: LatencyPoint = { ts };
+  for (const key of PROBE_KEYS) point[key] = metrics.loss[key];
   return point;
 }
 
@@ -131,6 +140,7 @@ export class Hub extends DurableObject<Env> {
       state.lastUpdated = latest.ts;
       state.lastSeenTs = Math.max(state.lastSeenTs, latest.ts);
       state.latencyWindow = [latencyPoint(latest.ts, state.metrics)];
+      state.lossWindow = [lossPoint(latest.ts, state.metrics)];
     }
     const storedSettings = this.meta('settings');
     if (storedSettings) {
@@ -161,16 +171,35 @@ export class Hub extends DurableObject<Env> {
 
   private liveServer(state: LiveState): LiveServer {
     const threshold = Math.max(5 * 60_000, 3 * state.server.report_interval * 1000);
+    const { ping, loss, ...metrics } = state.metrics;
+    const flat = {} as Pick<LiveServer, `ping_${ProbeKey}` | `loss_${ProbeKey}`>;
+    for (const key of PROBE_KEYS) {
+      flat[`ping_${key}`] = ping[key];
+      flat[`loss_${key}`] = loss[key];
+    }
     return {
       ...state.server,
-      ...state.metrics,
+      ...metrics,
+      ...flat,
+      ping: state.latencyWindow,
+      loss: state.lossWindow,
       agent_version: state.agentVersion,
       last_updated: state.lastUpdated,
       timestamp: state.server.timestamp,
       last_seen_ts: state.lastSeenTs,
       is_online: state.lastSeenTs > 0 && Date.now() - state.lastSeenTs <= threshold,
-      latency_window: state.latencyWindow,
     };
+  }
+
+  /** The last report of each server that has one, as the public API has always returned it. */
+  private latestReportUpdates(): LatestReportUpdate[] {
+    const now = Date.now();
+    const updates: LatestReportUpdate[] = [];
+    for (const state of this.states.values()) {
+      if (!state.lastReport) continue;
+      updates.push({ serverId: state.server.id, reportTs: state.lastReport.reportTs, reportAgeMs: Math.max(0, now - state.lastReport.reportTs), samples: state.lastReport.samples });
+    }
+    return updates;
   }
 
   private liveServers(ids?: string[]): LiveServer[] {
@@ -229,14 +258,20 @@ export class Hub extends DurableObject<Env> {
       state.lastUpdated = latest.ts;
       state.lastSeenTs = now;
       if (report.agentVersion) state.agentVersion = report.agentVersion;
-      const point = latencyPoint(latest.ts, latest.metrics);
-      for (const key of PROBE_KEYS) {
-        const loss = latest.metrics.loss[key];
-        if (loss !== false) (point as unknown as Record<string, unknown>)[`loss_${key}`] = loss;
+      for (const sample of report.samples) {
+        const point = latencyPoint(sample.ts, sample.metrics);
+        const loss = lossPoint(sample.ts, sample.metrics);
+        if (state.latencyWindow.at(-1)?.ts === point.ts) state.latencyWindow[state.latencyWindow.length - 1] = point;
+        else state.latencyWindow.push(point);
+        if (state.lossWindow.at(-1)?.ts === loss.ts) state.lossWindow[state.lossWindow.length - 1] = loss;
+        else state.lossWindow.push(loss);
       }
-      if (state.latencyWindow.at(-1)?.ts === point.ts) state.latencyWindow[state.latencyWindow.length - 1] = point;
-      else state.latencyWindow.push(point);
       if (state.latencyWindow.length > 120) state.latencyWindow.splice(0, state.latencyWindow.length - 120);
+      if (state.lossWindow.length > 120) state.lossWindow.splice(0, state.lossWindow.length - 120);
+      state.lastReport = {
+        reportTs: now,
+        samples: report.samples.slice(-300).map((sample) => ({ ts: sample.ts, data: { ...sample.metrics, ping_ct: sample.metrics.ping.ct, ping_cu: sample.metrics.ping.cu, ping_cm: sample.metrics.ping.cm, ping_bd: sample.metrics.ping.bd, ping_node_1: sample.metrics.ping.node_1, ping_node_2: sample.metrics.ping.node_2, ping_node_3: sample.metrics.ping.node_3, ping_node_4: sample.metrics.ping.node_4, loss_ct: sample.metrics.loss.ct, loss_cu: sample.metrics.loss.cu, loss_cm: sample.metrics.loss.cm, loss_bd: sample.metrics.loss.bd, loss_node_1: sample.metrics.loss.node_1, loss_node_2: sample.metrics.loss.node_2, loss_node_3: sample.metrics.loss.node_3, loss_node_4: sample.metrics.loss.node_4 } })),
+      };
       this.pendingServerTimes.set(report.id, { lastSampleTs: latest.ts, lastSeenTs: now });
       this.broadcastChanged([report.id]);
     }
@@ -285,7 +320,7 @@ export class Hub extends DurableObject<Env> {
     const url = new URL(request.url);
     if (url.pathname === '/state') {
       await this.ensureLoaded();
-      return Response.json({ servers: this.liveServers() }, { headers: { 'cache-control': 'no-store' } });
+      return Response.json({ servers: this.liveServers(), latestReportUpdates: this.latestReportUpdates() }, { headers: { 'cache-control': 'no-store' } });
     }
     if (url.pathname === '/page') {
       await this.ensureLoaded();

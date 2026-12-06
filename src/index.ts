@@ -7,7 +7,7 @@ import { cachePage, isFreshPage, matchPage } from './cache.ts';
 import { DEFAULT_SETTINGS, loadSettings, sanitizeAdminSettings, siteConfigFromSettings, sysConfigFromSettings } from './settings.ts';
 import type { SettingsValues } from './ingest.ts';
 import { HISTORY_RANGES } from './shared/types.ts';
-import type { HistoryPoint, LiveServer, ServerStats, ServersResponse, SiteConfig } from './shared/types.ts';
+import type { HistoryPoint, LatestReportUpdate, LiveServer, ServerStats, ServersResponse, SiteConfig } from './shared/types.ts';
 import { renderStatusPage, requestedLang } from './render/server.js';
 import { renderAdminPage } from './render/admin-server.js';
 import { buildAdminPageState } from './render/admin-state.js';
@@ -42,12 +42,15 @@ function placeholder(servers: LiveServer[], title = 'Servers'): string {
   return `<h1>${escapeHtml(title)}</h1>${cards || '<section>No servers configured.</section>'}`;
 }
 
-async function hubServers(env: Env): Promise<LiveServer[]> {
+async function hubState(env: Env): Promise<{ servers: LiveServer[]; latestReportUpdates: LatestReportUpdate[] }> {
   const id = env.HUB.idFromName('global');
   const response = await env.HUB.get(id).fetch(new Request('https://hub/state'));
   if (!response.ok) throw new Error('Hub state unavailable');
-  const data = await response.json<{ servers: LiveServer[] }>();
-  return data.servers;
+  return response.json<{ servers: LiveServer[]; latestReportUpdates: LatestReportUpdate[] }>();
+}
+
+async function hubServers(env: Env): Promise<LiveServer[]> {
+  return (await hubState(env)).servers;
 }
 
 async function hubOpenPoints(env: Env, id: string, from: number, to: number): Promise<HistoryPoint[]> {
@@ -286,11 +289,12 @@ export default {
     if (url.pathname === '/api/servers') {
       const access = await authorizeDataRequest(request, env, settings);
       if (access.response) return access.response;
-      const all = await hubServers(env);
+      const { servers: all, latestReportUpdates } = await hubState(env);
       const servers = access.authorized ? all : all.filter(server => server.is_hidden !== '1');
+      const visible = new Set(servers.map(server => server.id));
       const regionStats: Record<string, number> = {};
       for (const server of servers) regionStats[server.region || 'Unknown'] = (regionStats[server.region || 'Unknown'] ?? 0) + 1;
-      const response: ServersResponse = { servers, stats: statsFor(servers), regionStats, sysConfig: sysConfigFromSettings(settings) };
+      const response: ServersResponse = { servers, latestReportUpdates: latestReportUpdates.filter(update => visible.has(update.serverId)), stats: statsFor(servers), regionStats, sysConfig: sysConfigFromSettings(settings) };
       return json(response, 200, dataCache(settings, access.authorized));
     }
 
