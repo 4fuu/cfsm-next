@@ -119,6 +119,12 @@ Response: `204` when nothing changed; `200` with the config body when the agent'
 The response header `X-Agent-Config-Md5` must be a 32-hex MD5 of the body. Old agents
 that send no schema header get `200 OK` as plain text.
 
+### The install command the admin generates
+
+Agents post to the URL they are given, verbatim; they do not append a path. The admin's
+install command must therefore pass the full ingest URL, as the old project does:
+`-url='https://<host>/update'`.
+
 ### Hub → browser
 
 `GET /api/ws` upgrades to the Hub. Client frames: `{type:'subscribe', scope:'all'}` or

@@ -1,0 +1,63 @@
+name: Release agent
+
+# Publishes the static agent binaries the one-line installer downloads.
+# It runs only when a tag matching agent-v* is pushed. Creating that tag is a
+# release action and needs the user's approval.
+on:
+  push:
+    tags: ['agent-v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goarch: amd64, goarm: '', asset: cfsm-agent-linux-amd64 }
+          - { goarch: arm64, goarm: '', asset: cfsm-agent-linux-arm64 }
+          - { goarch: '386', goarm: '', asset: cfsm-agent-linux-386 }
+          - { goarch: arm, goarm: '5', asset: cfsm-agent-linux-armv5 }
+          - { goarch: arm, goarm: '6', asset: cfsm-agent-linux-armv6 }
+          - { goarch: arm, goarm: '7', asset: cfsm-agent-linux-armv7 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: agent/go.sum
+      - name: Test
+        working-directory: agent
+        run: go test ./...
+      - name: Build
+        working-directory: agent
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+          GOARM: ${{ matrix.goarm }}
+        run: go build -trimpath -ldflags='-s -w' -o "dist/${{ matrix.asset }}" ./cmd/cfsm-agent
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: agent/dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/cfsm-agent-linux-* \
+            --title "$GITHUB_REF_NAME" \
+            --notes "Static cfsm-agent binaries for Linux. Install with agent/install.sh."

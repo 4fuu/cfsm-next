@@ -21,3 +21,18 @@ jobs:
       - run: npm test
       - run: npx tsc --noEmit
       - run: node scripts/bench/budget.mjs
+
+  agent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: agent/go.sum
+      - run: go vet ./...
+        working-directory: agent
+      - run: go test ./...
+        working-directory: agent
+      - run: sh -n install.sh
+        working-directory: agent
