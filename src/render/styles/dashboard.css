@@ -1,24 +1,6 @@
 @import "../glyphscape/base.css";
 
-@source "../glyphscape/App.tsx";
-@source "../glyphscape/components/AuthGates.tsx";
-@source "../glyphscape/components/CardPing.tsx";
-@source "../glyphscape/components/ChoiceMenu.tsx";
-@source "../glyphscape/components/EmptyState.tsx";
-@source "../glyphscape/components/Flag.tsx";
-@source "../glyphscape/components/Hero.tsx";
-@source "../glyphscape/components/Meter.tsx";
-@source "../glyphscape/components/NodeCard.tsx";
-@source "../glyphscape/components/NodeList.tsx";
-@source "../glyphscape/components/NodeTable.tsx";
-@source "../glyphscape/components/Regions.tsx";
-@source "../glyphscape/components/RouteBadge.tsx";
-@source "../glyphscape/components/SceneStage.tsx";
-@source "../glyphscape/components/SettingsMenu.tsx";
-@source "../glyphscape/components/SettingsPanel.tsx";
-@source "../glyphscape/components/ThemeMenu.tsx";
-@source "../glyphscape/components/Tip.tsx";
-@source "../glyphscape/components/Toolbar.tsx";
-@source "../glyphscape/components/UnlockBadges.tsx";
-@source "../glyphscape/components/icons.tsx";
-@source "../glyphscape/components/ui";
+/* The whole theme tree is scanned, not a hand-kept list: a component that is
+   loaded on demand (the globe, the latency variants) must still have its
+   utilities in this stylesheet, or it renders unstyled. */
+@source "../glyphscape";
