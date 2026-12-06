@@ -8,7 +8,7 @@ import { Plot, type Row, type Series, type ValueAxis } from "./Plot"
 import { RangeControl, type Range } from "./RangeControl"
 
 export type Probe = { id: number; name: string }
-export type PingRow = { ts: number } & Record<string, number | [number, number] | null>
+export type PingRow = { ts: number; gap?: true } & Record<string, number | [number, number] | null | true | undefined>
 
 /**
  * One probe's figure in the hovered bucket's box. The line is drawn from what

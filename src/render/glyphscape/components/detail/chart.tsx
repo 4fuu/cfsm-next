@@ -1,4 +1,4 @@
-import { useSyncExternalStore, type ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 
 import { tickClock, timeTicks } from "@/lib/format"
 import { MARGIN, type Row, type TimeAxis } from "./Plot"
@@ -151,15 +151,18 @@ export function decimalAxis(max: number): { domain: [number, number]; ticks: num
 }
 
 const narrowQuery = "(max-width: 639px)"
-const subscribe = (change: () => void) => {
-  const media = matchMedia(narrowQuery)
-  media.addEventListener("change", change)
-  return () => media.removeEventListener("change", change)
-}
 
 /** Whether the screen is below Tailwind's `sm`, where the charts tighten their axes. */
 export function useNarrow(): boolean {
-  return useSyncExternalStore(subscribe, () => matchMedia(narrowQuery).matches, () => false)
+  const [narrow, setNarrow] = useState(false)
+  useEffect(() => {
+    const media = matchMedia(narrowQuery)
+    const update = () => setNarrow(media.matches)
+    update()
+    media.addEventListener("change", update)
+    return () => media.removeEventListener("change", update)
+  }, [])
+  return narrow
 }
 
 /**

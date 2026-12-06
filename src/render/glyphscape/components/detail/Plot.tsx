@@ -14,7 +14,7 @@ import {
  * cursor layer on top.
  */
 
-export type Row = { ts: number } & Record<string, unknown>
+export type Row = { ts: number; gap?: boolean } & Record<string, unknown>
 export type Scale = "linear" | "log" | "sqrt"
 
 export type Series =
@@ -56,7 +56,7 @@ const noSync = () => () => {}
 
 function useWidth() {
   const ref = useRef<HTMLDivElement>(null)
-  const [size, setSize] = useState({ w: 0, h: 0 })
+  const [size, setSize] = useState({ w: 800, h: 160 })
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
@@ -123,6 +123,10 @@ function paths(rows: Row[], series: Series[], g: Geometry) {
       runLow = []
     }
     for (const r of rows) {
+      if (r.gap) {
+        flush()
+        continue
+      }
       const v = r[s.key]
       const x = g.x(r.ts)
       if (s.kind === "band") {
@@ -205,6 +209,7 @@ export const Plot = memo(function Plot({ rows, time, value, series, sync, focusa
         }
       : noSync,
     () => (sync ? sharedOf(sync).ts : null),
+    () => (sync ? sharedOf(sync).ts : null),
   )
   const active = sync ? (group === null ? -1 : nearest(rows, group)) : own === null ? -1 : own
   const row = active >= 0 ? rows[active] : null
@@ -268,7 +273,9 @@ export const Plot = memo(function Plot({ rows, time, value, series, sync, focusa
         <svg
           width={w}
           height={h}
-          className="plot block touch-pan-y select-none"
+          viewBox={`0 0 ${w} ${h}`}
+          preserveAspectRatio="none"
+          className="plot block h-full w-full touch-pan-y select-none"
           role={focusable ? "application" : "img"}
           aria-label={label}
           tabIndex={focusable ? 0 : undefined}
