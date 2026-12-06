@@ -63,7 +63,9 @@ cfsm-next/
     notify.ts      offline / resource / expiry / test notifications
     admin.ts       admin actions
     render/        the ported Glyphscape theme (see docs/DESIGN.md)
-      glyphscape/  the theme's source, vendored unchanged as the reference
+      glyphscape/  the theme's source tree; the port works in place here
+      admin/       the admin console, built from the theme's tokens
+      tsconfig.json  the port's own TypeScript program (theme options, preact/compat)
     shared/        types.ts (wire types), format.ts, i18n.ts
   public/          static files served as-is (fonts, flags, os icons, favicon)
   agent/           Go module: cmd/cfsm-agent, internal/*
@@ -281,6 +283,21 @@ is, and its size is not a target. The original is 69,856 lines of source: hub `s
 Each thread except the frontend reports its count with
 `find <dirs> -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.mjs' -o -name '*.css' -o -name '*.go' -o -name '*.sh' \) | xargs wc -l | tail -1`.
 The frontend reports its count too, without a cap.
+
+## Frontend port ownership
+
+The port is split so several threads can work at once. A thread edits only the files in
+its row, plus nothing outside `src/render/`. `src/render/glyphscape/lib/live.ts`,
+`src/shared/types.ts`, `src/index.ts`, `package.json`, and the build config are shared:
+a change to one of them is reported, not made.
+
+| Area | Files |
+|---|---|
+| Shell and data | `App.tsx`, `main.tsx`, `index.css`, `lib/api.ts`, `lib/cfsm*.ts`, `lib/i18n.ts`, `lib/format.ts`, `lib/filter.ts`, `lib/routeType.ts`, `lib/unlock.ts`, `lib/siteLogo.ts`, `lib/cost.ts`, `lib/rates.ts`, `locales/*`, `components/Hero.tsx`, `Toolbar.tsx`, `NodeList.tsx`, `SettingsMenu.tsx`, `ThemeMenu.tsx`, `ChoiceMenu.tsx`, `AuthGates.tsx`, `Regions.tsx`, `EmptyState.tsx`, `Meter.tsx`, `Tip.tsx`, `RouteBadge.tsx`, `UnlockBadges.tsx`, `icons.tsx`, `components/ui/*`, `types/*`, the build config, the Worker wiring |
+| Detail page | `components/NodeDetail.tsx`, `components/detail/*` |
+| Admin console | `src/render/admin/*` |
+| Node cards | `components/NodeCard.tsx`, `NodeTable.tsx`, `CardPing.tsx`, `Flag.tsx`, `lib/osIcon.ts`, `lib/countries.ts`, `public/flags/`, `public/os-icons/` |
+| Globe, scenes, font | `components/Globe.tsx`, `Pond.tsx`, `Realm.tsx`, `SceneStage.tsx`, `lib/land.ts`, `lib/pond.ts`, `lib/realm.ts`, `lib/still.ts`, `lib/palette.ts`, `vendor/*`, `public/fonts/*`, `scripts/subset-font.mjs` |
 
 ## Conventions
 

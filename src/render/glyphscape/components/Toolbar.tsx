@@ -60,7 +60,7 @@ export function Toolbar({ query, sort, view, ping = true, onQuery, onSort, onVie
           inputMode="search"
           enterKeyHint="search"
           value={query}
-          onChange={(e) => onQuery(e.target.value)}
+          onChange={(e) => onQuery(e.currentTarget.value)}
           onKeyDown={(e) => {
             if (e.key !== "Escape") return
             e.preventDefault()

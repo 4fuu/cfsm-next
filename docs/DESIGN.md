@@ -5,10 +5,12 @@
 The frontend is the Glyphscape theme (`字景`), ported. The user chose this theme because
 it looks good, and asked that it be kept rather than reinterpreted. So:
 
-- **The reference is the theme's own source**, vendored unchanged at
-  `src/render/glyphscape/` (upstream commit `4faaf79`, MIT). Components, layout, classes,
-  copy, colours, type, the dot-matrix globe, the koi pond and ghost realm scenes, the
-  latency blocks, the settings panel: all of it carries over as it is.
+- **The port works in place inside `src/render/glyphscape/`**, the theme's own source tree
+  (upstream commit `4faaf79`, MIT). The pristine copy is git commit `463718b`, so any
+  file can be compared with the original.
+- **Each area owns specific files**; `docs/CONTRACT.md` lists them under "Frontend port
+  ownership". Never edit another area's files, and never run a formatter or a rename
+  across the tree.
 - **Do not restyle.** A change that alters how a screen looks needs a reason the user
   would agree with, and is reported before it is made. Fixing a defect is allowed;
   replacing a design choice is not.

@@ -1,5 +1,5 @@
 import { StrictMode } from "react"
-import { createRoot } from "react-dom/client"
+import { render } from "react-dom"
 
 import "@fontsource-variable/geist-mono/wght.css"
 
@@ -29,8 +29,9 @@ getInitialInjectedLogo()
   }
 })()
 
-createRoot(document.getElementById("root")!).render(
+render(
   <StrictMode>
     <App />
   </StrictMode>,
+  document.getElementById("root")!,
 )
