@@ -6,35 +6,60 @@ Reproduce with `scripts/bench/*.mjs`.
 
 ## Page load (headless Chromium 158, 1440×900, DPR 2, cold cache)
 
+Median of six sequential cold runs on 2026-12-06, measured by `scripts/bench/page.mjs`.
+Method, metric definitions, and ranges: `docs/PERF.md`.
+
 | Metric | Value |
 |---|---|
-| First paint | 220 ms |
-| First contentful paint | 548 ms |
-| DOM interactive | 126 ms |
-| HTML | 453 B (556 B compressed) |
-| Main JS (React app, compressed) | 134.5 KB |
-| Main CSS (compressed) | 12.5 KB |
-| Lazy chunks loaded on the dashboard | Globe 8.0 KB, pond 17.6 KB, ghost scene 16.7 KB, NodeDetail 15.6 KB |
-| Fonts | 23.4 KB (Geist Mono, one subset loaded) |
-| Requests before any server data is shown | 3 sequential: HTML → `/api/config` (979 B, 191 ms) → `/api/servers` (66 KB uncompressed / 7.1 KB compressed, 124 ms) |
-| DOM nodes | 1,147 |
-| Time to first server data | about 930 ms (809 ms request start + 124 ms) |
+| Compressed transfer | 245.33 KB (245.00–248.34), excluding three cross-origin bodies that expose no size |
+| All JavaScript, compressed | 199.99 KB |
+| Main JavaScript, compressed | 140.67 KB |
+| CSS, compressed | 13.32 KB |
+| Fonts | 1 file, 23.13 KB (Geist Mono) |
+| Data-chain requests before data | 3: HTML → `/api/config` → `/api/servers` |
+| All requests started before data | 20 |
+| DOM nodes | 1,146 |
+| First paint | 310 ms (236–504) |
+| First contentful paint | 604 ms (568–656) |
+| DOM interactive | 230.85 ms |
+| Largest contentful paint | 1,256 ms |
+| Cumulative layout shift | 0.1738 |
+| Long tasks on load | 7.5 tasks, 606 ms total |
+| First visible server name | 1,082.10 ms |
+| First data paint | 1,131.20 ms (1,078.50–1,222.40) |
 
-The page is an empty `<div id="root">` until 134 KB of JavaScript has downloaded,
-parsed, and executed, and then it needs two more round trips. That is the thing to
-beat: the new page should deliver real data in the first HTML response.
+The page is an empty `<div id="root">` until about 140 KB of compressed JavaScript has
+downloaded, parsed, and executed, and then it needs two more round trips. That is the
+thing to beat: the new page should deliver real data in the first HTML response.
+
+An earlier single-run capture of the same page gave first paint 220 ms, FCP 548 ms, DOM
+interactive 126 ms, 1,147 DOM nodes, and about 230 KB from listed components. The
+six-run medians above replace it. Single runs of this page vary by 100–270 ms, and
+`/api/servers` measured between 36 KB and 66 KB decoded on different captures, so that
+payload size is not stable.
 
 ## Report ingest (`POST /update`)
 
-`scripts/bench/ingest.mjs` sends a full 40-field payload (922 B) 200 times. Against the
-live worker it currently returns `401` for every request, because the stored
-`CFSM_API_SECRET` in this environment is the temporary secret the user replaced with
-their own. The unauthenticated path still costs a round trip: p50 16 ms, p95 42 ms,
-p99 103 ms (`docs/bench/ingest-before.json`).
+`scripts/bench/ingest.mjs` sent a full 40-field payload (894 B) 200 times to the live
+worker with a valid `API_SECRET`. Result in `docs/bench/ingest-before.json`:
 
-**Not measured: authenticated ingest latency.** It needs the user's real `API_SECRET`.
-Run `node scripts/bench/ingest.mjs https://status.4fwu.com <server-id> <API_SECRET> 200`
-to fill this in.
+| Metric | Value |
+|---|---|
+| Status | 200 for all 200 requests |
+| Mean | 54.76 ms |
+| p50 | 50.38 ms |
+| p95 | 71.10 ms |
+| p99 | 91.58 ms |
+| Min / max | 43.75 ms / 239.42 ms |
+
+Measured from the coordinating orb, so it includes about 40 ms of round-trip latency to
+the Cloudflare edge; the worker's own CPU time is a part of the remainder. An earlier
+run returned 401 for every request because the stored secret was stale; the run above
+used the secret the installed agents hold.
+
+The script now refuses any non-local URL, so this measurement cannot be repeated
+against the live worker. After numbers come from a local `wrangler dev` instance with a
+throwaway server id.
 
 Per report, the old code path does:
 

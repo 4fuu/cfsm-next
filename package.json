@@ -17,7 +17,9 @@
     "typecheck": "tsc --noEmit",
     "bench:ingest": "node scripts/bench/ingest.mjs",
     "bench:page": "node scripts/bench/page.mjs",
-    "bench:storage": "node scripts/bench/storage.mjs"
+    "bench:storage": "node scripts/bench/storage.mjs",
+    "bench:hub": "node scripts/bench/hub.mjs",
+    "bench:budget": "node scripts/bench/budget.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261203.1",
