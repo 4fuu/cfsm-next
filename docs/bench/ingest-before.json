@@ -1,0 +1,14 @@
+{
+  "base": "https://status.4fwu.com",
+  "n": 200,
+  "codes": {
+    "401": 200
+  },
+  "mean_ms": 19.71,
+  "p50_ms": 16.01,
+  "p95_ms": 42.32,
+  "p99_ms": 103.16,
+  "min_ms": 13.09,
+  "max_ms": 117.32,
+  "request_bytes": 922
+}

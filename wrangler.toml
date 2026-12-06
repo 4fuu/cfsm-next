@@ -1,0 +1,33 @@
+# Example configuration. `npm run deploy` reads the real values from the environment
+# (see scripts/build.mjs); nothing secret lives in this file.
+name = "cfsm-next"
+main = "src/index.ts"
+compatibility_date = "2025-10-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "cfsm-next-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[[r2_buckets]]
+binding = "HISTORY"
+bucket_name = "cfsm-next-history"
+
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "Hub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Hub"]
+
+[triggers]
+crons = ["* * * * *"]
+
+[observability]
+enabled = true
