@@ -29,6 +29,8 @@ The 1-minute rollup is the in-memory intermediate between raw samples and the 5-
 bucket. It is not stored: a range that needs 1-minute points is inside the raw window, and
 a longer range is served at 5 minutes or coarser.
 
+## Capacity check
+
 Targets for six servers reporting every 60 s:
 
 | Measure | Target |
