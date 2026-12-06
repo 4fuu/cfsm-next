@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import { startRealm } from "@/lib/realm"
 
@@ -11,6 +11,12 @@ import { startRealm } from "@/lib/realm"
  */
 export function Realm({ hidden = false }: { hidden?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null)
-  useEffect(() => startRealm(canvas.current!), [])
+  const [mounted, setMounted] = useState(false)
+  useEffect(() => setMounted(true), [])
+  useEffect(() => {
+    if (!mounted) return
+    return startRealm(canvas.current!)
+  }, [mounted])
+  if (!mounted) return null
   return <canvas ref={canvas} className="realm" aria-hidden hidden={hidden} />
 }

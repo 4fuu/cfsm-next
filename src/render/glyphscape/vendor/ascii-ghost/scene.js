@@ -163,6 +163,9 @@ export function mount(canvas, opts = {}) {
       const bg = makeGhost("shade", Math.random); bg.age = 3; bg.fadeIn = 1.2; ghosts.push(bg);
       ghosts.push(spawnGhost("side", Math.random, "wraith"));
     }
+    if (!rec && reducedMotion.matches) {
+      for (const g of ghosts) { g.age = g.fadeIn; g.vis = 1; updateSpine(g, 0); }
+    }
     measure();
   }
 
@@ -1195,6 +1198,7 @@ export function mount(canvas, opts = {}) {
 
   // Laid out to the canvas's own box, and again whenever that box changes size --
   // the window resizing, or the page around an embedded canvas reflowing.
+  let running = !document.hidden && !reducedMotion.matches;
   let sized = "";
   const resize = () => {
     // opts.maxDpr: a number, or a function read on each resize (say 1 on a phone)
@@ -1203,6 +1207,7 @@ export function mount(canvas, opts = {}) {
     if (w < 1 || h < 1 || `${w}x${h}@${r}` === sized) return;
     sized = `${w}x${h}@${r}`;
     layout(w, h, r);
+    if (!running) { computeFog(time); updateGhosts(time, 0); drawScene(time); }
   };
   resize();
   let resizeTimer = 0;
@@ -1268,7 +1273,7 @@ export function mount(canvas, opts = {}) {
   }
   function frame(now) {
     // rAF timestamps can land just before the last one; never step backwards
-    const dt = clamp((now - lastNow) / 1000, 0, 0.05) * (reducedMotion.matches ? 0.2 : 1);
+    const dt = clamp((now - lastNow) / 1000, 0, 0.05);
     lastNow = now;
     const t0 = performance.now();
     advance(dt);
@@ -1279,14 +1284,30 @@ export function mount(canvas, opts = {}) {
   // skipped, its time carried into the next step. 2 ms of slack keeps a 60 Hz display at an even 30.
   let drawnAt = 0;
   let raf = 0;
+  const syncMotion = () => {
+    const next = !document.hidden && !reducedMotion.matches;
+    if (next === running) return;
+    running = next;
+    if (running) {
+      lastNow = performance.now();
+      if (!raf) raf = requestAnimationFrame(tick);
+    } else if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+  };
   function tick(now) {
+    if (!running) { lastNow = now; return; }
     raf = requestAnimationFrame(tick);
     if (!inView) { lastNow = now; return; } // and no catching up on return
     if (opts.fps > 0 && now - drawnAt < 1000 / opts.fps - 2) return;
     drawnAt = now;
     frame(now);
   }
-  raf = requestAnimationFrame(tick);
+  document.addEventListener("visibilitychange", syncMotion);
+  reducedMotion.addEventListener("change", syncMotion);
+  drawScene(time);
+  if (running) raf = requestAnimationFrame(tick);
 
   return {
     /** Testing: run the live simulation for `sec` seconds at once (also when the tab is hidden). */
@@ -1310,6 +1331,8 @@ export function mount(canvas, opts = {}) {
       removeEventListener("pointermove", onMove);
       document.removeEventListener("pointerleave", onLeave);
       removeEventListener("pointerdown", onDown);
+      document.removeEventListener("visibilitychange", syncMotion);
+      reducedMotion.removeEventListener("change", syncMotion);
     },
     stats() { const a = [...frameTimes].sort((x, y) => x - y); return { median: a[a.length >> 1], p95: a[Math.floor(a.length * 0.95)] }; },
   };

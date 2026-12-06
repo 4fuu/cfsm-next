@@ -11,8 +11,6 @@ import type { Sky } from "@/vendor/ascii-ghost/scene.js"
 
 let sky: Sky | null = null
 
-const root = document.documentElement
-
 /**
  * The realm's palette follows the page's: over `duration` milliseconds it blends
  * from one to the other frame by frame, in the same ease as the page's colours.
@@ -90,7 +88,7 @@ export function startRealm(canvas: HTMLCanvasElement): () => void {
   void loadEngine().then(({ mount }) => {
     if (stopped) return
     sky = mount(canvas, {
-      theme: root.classList.contains("dark") ? "dark" : "light",
+      theme: document.documentElement.classList.contains("dark") ? "dark" : "light",
       leftTree: false,
       fps: SCENE_FPS,
       maxDpr: sceneDpr,

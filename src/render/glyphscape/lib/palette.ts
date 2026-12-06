@@ -18,8 +18,9 @@ import { hush } from "@/lib/still"
  * With reduced motion it switches at once.
  */
 
-const root = document.documentElement
-const reduced = matchMedia("(prefers-reduced-motion: reduce)")
+const root = () => document.documentElement
+let reduced: MediaQueryList | null = null
+const motionReduced = () => (reduced ??= matchMedia("(prefers-reduced-motion: reduce)"))
 
 /** How long the blend takes; index.css's `.palette-fade` matches it. */
 export const FADE = 560
@@ -33,7 +34,7 @@ let paletteSwapSeq = 0
 /** Switches `toggle` in at once, everything held still. */
 function atOnce(toggle: () => void) {
   clearTimeout(fading)
-  root.classList.remove("palette-fade")
+  root().classList.remove("palette-fade")
   const hold = document.createElement("style")
   hold.textContent = "*,*::before,*::after{transition:none!important}"
   document.head.append(hold)
@@ -50,12 +51,12 @@ function atOnce(toggle: () => void) {
 function crossFade(toggle: () => void): boolean {
   if (typeof document.startViewTransition !== "function") return false
   const seq = ++paletteSwapSeq
-  root.classList.add("palette-swap")
+  root().classList.add("palette-swap")
   const swap = document.startViewTransition(() => atOnce(toggle))
   void swap.ready.catch(() => {})
   void swap.updateCallbackDone.catch(() => {})
   void swap.finished.catch(() => {}).finally(() => {
-    if (seq === paletteSwapSeq) root.classList.remove("palette-swap")
+    if (seq === paletteSwapSeq) root().classList.remove("palette-swap")
   })
   return true
 }
@@ -63,9 +64,9 @@ function crossFade(toggle: () => void): boolean {
 /** Switches the palette: blended over FADE when `animate`, otherwise at once. */
 export function applyPalette(dark: boolean, animate = false) {
   // Already there (the page following a change it has just made): nothing to do.
-  if (root.classList.contains("dark") === dark) return
-  const blend = animate && !reduced.matches
-  const toggle = () => root.classList.toggle("dark", dark)
+  if (root().classList.contains("dark") === dark) return
+  const blend = animate && !motionReduced().matches
+  const toggle = () => root().classList.toggle("dark", dark)
   // The snapshot fades on its own; the scenes then switch at once beneath it.
   if (blend && crossFade(() => {
     setPondTheme(dark, 0)
@@ -80,10 +81,10 @@ export function applyPalette(dark: boolean, animate = false) {
     return
   }
   // The root's transition carries the tokens (index.css, `.palette-fade`).
-  root.classList.add("palette-fade")
-  root.classList.toggle("dark", dark)
+  root().classList.add("palette-fade")
+  root().classList.toggle("dark", dark)
   clearTimeout(fading)
-  fading = setTimeout(() => root.classList.remove("palette-fade"), FADE + 80)
+  fading = setTimeout(() => root().classList.remove("palette-fade"), FADE + 80)
 }
 
 /**
@@ -92,17 +93,17 @@ export function applyPalette(dark: boolean, animate = false) {
  * FADE when `animate`, as a change of light and dark is.
  */
 export function applyScene(wraith: boolean, animate = false) {
-  if (root.classList.contains("wraith") === wraith) return
-  if (!animate || reduced.matches) {
-    root.classList.toggle("wraith", wraith)
+  if (root().classList.contains("wraith") === wraith) return
+  if (!animate || motionReduced().matches) {
+    root().classList.toggle("wraith", wraith)
     return
   }
   hush(FADE + 80)
-  if (crossFade(() => root.classList.toggle("wraith", wraith))) return
-  root.classList.add("palette-fade")
-  root.classList.toggle("wraith", wraith)
+  if (crossFade(() => root().classList.toggle("wraith", wraith))) return
+  root().classList.add("palette-fade")
+  root().classList.toggle("wraith", wraith)
   clearTimeout(fading)
-  fading = setTimeout(() => root.classList.remove("palette-fade"), FADE + 80)
+  fading = setTimeout(() => root().classList.remove("palette-fade"), FADE + 80)
 }
 
 /**
@@ -115,5 +116,5 @@ export function transitionPalette(dark: boolean, at: Point | undefined, update: 
   // The blend first: the page then re-renders into a palette already on its way.
   applyPalette(dark, true)
   update()
-  if (at && !reduced.matches) stir(at)
+  if (at && !motionReduced().matches) stir(at)
 }

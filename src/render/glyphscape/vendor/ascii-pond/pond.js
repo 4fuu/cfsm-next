@@ -584,7 +584,7 @@ const DEFAULTS = {
   feed: true,
   /** Full-viewport background (default when mounted on <body>), else fill the element. */
   fixed: undefined,
-  /** Simulation speed; reduced motion multiplies it by 0.2. */
+  /** Simulation speed. */
   speed: 1,
   /** Palette overrides: { dark: { page: [r, g, b], … }, light: { … } }. */
   palette: {},
@@ -715,11 +715,24 @@ export function mount(target, options = {}) {
   const calm = () => { pond.pointer.active = false; };
   const onOsTheme = () => { if (themeMode === "auto") renderer.setTheme(prefersLight.matches); };
 
-  let last = performance.now(), acc = 0, wakeAcc = 0, measured = 0, running = true, stale = false, inView = true;
+  let last = performance.now(), acc = 0, wakeAcc = 0, measured = 0;
+  let running = !document.hidden && !reducedMotion.matches, stale = false, inView = true;
   // [patch] When the last frame was drawn, for the `fps` cap, and the pending frame, so it can be cancelled.
   let drawnAt = 0, raf = 0;
   // Copy moves under a fixed pond on scroll: re-measure on the next frame, not the next periodic one.
   const onScroll = () => { stale = true; };
+  const syncMotion = () => {
+    const next = !document.hidden && !reducedMotion.matches;
+    if (next === running) return;
+    running = next;
+    if (running) {
+      last = performance.now();
+      if (inView && !raf) raf = requestAnimationFrame(frame);
+    } else if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+  };
   // [patch] Scrolled out of sight, an embedded pond stops altogether -- no stepping, no drawing, no
   // frame requested -- and carries on from where it was when it comes back, re-measuring then.
   // Upstream kept the fish swimming unseen.
@@ -736,7 +749,10 @@ export function mount(target, options = {}) {
     setTheme(isLight, at) {
       themeMode = isLight ? "light" : "dark";
       if (at && !reducedMotion.matches) renderer.startReveal(at.x, at.y, isLight ? themes.light : themes.dark);
-      else renderer.setTheme(isLight);
+      else {
+        renderer.setTheme(isLight);
+        if (!running) renderer.render(pond);
+      }
     },
     destroy() {
       running = false;
@@ -749,6 +765,8 @@ export function mount(target, options = {}) {
       removeEventListener("scroll", onScroll, { capture: true });
       document.documentElement.removeEventListener("pointerleave", calm);
       prefersLight.removeEventListener("change", onOsTheme);
+      document.removeEventListener("visibilitychange", syncMotion);
+      reducedMotion.removeEventListener("change", syncMotion);
       if (owned) canvas.remove();
     },
   };
@@ -765,8 +783,7 @@ export function mount(target, options = {}) {
     drawnAt = now;
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
-    // Reduced motion keeps the pond alive but at a fifth of the speed.
-    acc += dt * o.speed * (reducedMotion.matches ? 0.2 : 1);
+    acc += dt * o.speed;
     let steps = 0;
     while (acc >= STEP && steps < MAX_STEPS) { pond.step(STEP); acc -= STEP; steps++; }
     if (steps === MAX_STEPS) acc = 0;
@@ -791,11 +808,14 @@ export function mount(target, options = {}) {
   if (o.autoMeasure) addEventListener("scroll", onScroll, { passive: true, capture: true });
   document.documentElement.addEventListener("pointerleave", calm);
   prefersLight.addEventListener("change", onOsTheme);
+  document.addEventListener("visibilitychange", syncMotion);
+  reducedMotion.addEventListener("change", syncMotion);
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
   sight.observe(canvas);
   resize();
-  raf = requestAnimationFrame(frame); // [patch] kept, to cancel
+  renderer.render(pond);
+  if (running && inView) raf = requestAnimationFrame(frame); // [patch] kept, to cancel
   return instance;
 }
 

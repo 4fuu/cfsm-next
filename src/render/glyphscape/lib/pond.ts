@@ -7,8 +7,6 @@ import type { Box, PondInstance } from "@/vendor/ascii-pond/pond.js"
 
 let instance: PondInstance | null = null
 
-const root = document.documentElement
-
 /**
  * How often the character scenes, the pond and the realm, are drawn: 30 frames
  * a second rather than the display's 60 or 120. Their fish and ghosts drift
@@ -18,7 +16,7 @@ const root = document.documentElement
  */
 export const SCENE_FPS = 30
 
-const COARSE = matchMedia("(pointer: coarse), (max-width: 639px)")
+let coarse: MediaQueryList | null = null
 
 /**
  * The pixel density the character scenes are drawn at: 1x on a phone (a
@@ -27,7 +25,11 @@ const COARSE = matchMedia("(pointer: coarse), (max-width: 639px)")
  * decoration behind the text. Read on each resize, so a window that narrows
  * drops to it too.
  */
-export const sceneDpr = () => (COARSE.matches ? 1 : 2)
+export const sceneDpr = () => {
+  if (typeof matchMedia !== "function") return 1
+  coarse ??= matchMedia("(pointer: coarse), (max-width: 639px)")
+  return coarse.matches ? 1 : 2
+}
 
 /**
  * Calls `measure` once a frame at most whenever the head of the page, `host`,
@@ -175,7 +177,7 @@ export function startPond(canvas: HTMLCanvasElement, { feed, fish }: { feed: boo
     const started = mount(canvas, {
       // The page decides, through setPondTheme; the pond does not follow the
       // system on its own.
-      theme: root.classList.contains("dark") ? "dark" : "light",
+      theme: document.documentElement.classList.contains("dark") ? "dark" : "light",
       // A head of the page, not a whole pond: three koi and a youngster by
       // default, rather than the engine's count for a window this wide.
       species: [{ type: "koi", ...(fish === "few" ? { count: 2, young: 0 } : fish === "many" ? { count: 5, young: 2 } : { count: 3, young: 1 }) }],
