@@ -115,8 +115,11 @@ export function Globe({ markers, selected, onPick }: {
   onPick: (code: string | null) => void
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [mounted, setMounted] = useState(false)
   // What the pointer is on, for the label beside it; `width` is the globe's own.
   const [tip, setTip] = useState<{ code: string; x: number; y: number; width: number } | null>(null)
+
+  useEffect(() => setMounted(true), [])
 
   // The loop below lives as long as the component and reads these each frame:
   // restarting it on every push of node data would reset the view.
@@ -126,6 +129,7 @@ export function Globe({ markers, selected, onPick }: {
   })
 
   useEffect(() => {
+    if (!mounted) return
     const canvas = canvasRef.current!
     const ctx = canvas.getContext("2d")
     if (!ctx) return
@@ -630,7 +634,9 @@ export function Globe({ markers, selected, onPick }: {
       canvas.removeEventListener("pointerenter", enter)
       canvas.removeEventListener("pointerleave", leave)
     }
-  }, [])
+  }, [mounted])
+
+  if (!mounted) return null
 
   const pointed = tip && markers.find((m) => m.code === tip.code)
 

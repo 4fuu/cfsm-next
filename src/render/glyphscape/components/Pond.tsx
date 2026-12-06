@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import { startPond, type Fish } from "@/lib/pond"
 
@@ -10,6 +10,12 @@ import { startPond, type Fish } from "@/lib/pond"
  */
 export function Pond({ feed, fish }: { feed: boolean; fish: Fish }) {
   const canvas = useRef<HTMLCanvasElement>(null)
-  useEffect(() => startPond(canvas.current!, { feed, fish }), [feed, fish])
+  const [mounted, setMounted] = useState(false)
+  useEffect(() => setMounted(true), [])
+  useEffect(() => {
+    if (!mounted) return
+    return startPond(canvas.current!, { feed, fish })
+  }, [feed, fish, mounted])
+  if (!mounted) return null
   return <canvas ref={canvas} className="pond" aria-hidden />
 }

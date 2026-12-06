@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react"
 
 import { Pond } from "@/components/Pond"
 import { Realm } from "@/components/Realm"
@@ -6,7 +6,7 @@ import type { SceneChoice } from "@/components/ThemeMenu"
 import { FADE } from "@/lib/palette"
 import type { Fish } from "@/lib/pond"
 
-const REDUCED = matchMedia("(prefers-reduced-motion: reduce)")
+const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)")
 const EASE = "cubic-bezier(0.37, 0, 0.63, 1)"
 
 /**
@@ -21,8 +21,11 @@ export function SceneStage({ hostRef, scene, feed, fish }: {
   fish: Fish
 }) {
   const [rendered, setRendered] = useState<SceneChoice>(scene)
+  const [mounted, setMounted] = useState(false)
   const stillHostRef = useRef<HTMLDivElement>(null)
   const fadeEnter = useRef(false)
+
+  useEffect(() => setMounted(true), [])
 
   useLayoutEffect(() => {
     if (scene === rendered) return
@@ -31,7 +34,7 @@ export function SceneStage({ hostRef, scene, feed, fish }: {
     if (host && stillHost) {
       stillHost.replaceChildren()
       const live = host.querySelector<HTMLCanvasElement>("canvas.pond, canvas.realm")
-      if (!REDUCED.matches && live && live.width > 0 && live.height > 0 && live.offsetParent) {
+      if (!reducedMotion().matches && live && live.width > 0 && live.height > 0 && live.offsetParent) {
         const still = document.createElement("canvas")
         still.width = live.width
         still.height = live.height
@@ -54,12 +57,17 @@ export function SceneStage({ hostRef, scene, feed, fish }: {
     setRendered(scene)
   }, [hostRef, rendered, scene])
 
-  useLayoutEffect(() => {
-    if (!fadeEnter.current || rendered === "off" || REDUCED.matches) return
+  useEffect(() => {
+    if (!mounted || !fadeEnter.current || rendered === "off" || reducedMotion().matches) return
     fadeEnter.current = false
-    const canvas = hostRef.current?.querySelector<HTMLCanvasElement>("canvas.pond, canvas.realm")
-    canvas?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: FADE, easing: EASE })
-  }, [hostRef, rendered])
+    const frame = requestAnimationFrame(() => {
+      const canvas = hostRef.current?.querySelector<HTMLCanvasElement>("canvas.pond, canvas.realm")
+      canvas?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: FADE, easing: EASE })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [hostRef, mounted, rendered])
+
+  if (!mounted) return null
 
   return (
     <>
