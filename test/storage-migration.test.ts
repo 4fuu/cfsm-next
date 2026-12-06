@@ -33,6 +33,11 @@ function seedDatabase(path: string, now: number): void {
   const insert = db.prepare(`INSERT INTO metrics_history (id, server_id, timestamp, cpu, net_rx, net_tx, boot_time, ping_ct, ping_bd, loss_ct)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   insert.run(1, 'server-a', now - 3_600_000, 10, 1_000, 2_000, 'boot-a', 12, 'false', 0);
+  db.prepare(`UPDATE metrics_history SET ram_total = 956, ram_used = 274.8, swap_total = 2047, swap_used = 63,
+    disk_total = 15228, disk_used = 5905, cpu_cores = 2, cpu_info = 'AMD EPYC 7K62 48-Core Processor',
+    gpu_info = ?, arch = 'amd64', os = 'Ubuntu 26.04.1 LTS', kernel_version = '7.0.0-44-generic',
+    ip_v4 = '192.0.2.10', ip_v6 = '2001:db8::10', agent_version = 'v1.1.4' WHERE id = 1`)
+    .run(JSON.stringify([{ id: 'gpu-0', name: 'Test GPU', info: 1, mem_used: 128, mem_total: 256 }]));
   insert.run(2, 'server-a', now - 10 * 86_400_000, 20, 2_000, 4_000, 'boot-a', 13, 'false', 0);
   insert.run(3, 'server-a', now - 400 * 86_400_000, 30, 500, 1_000, 'boot-b', 14, 'false', 0);
   const insertOld = db.prepare(`INSERT INTO metrics_history_old (id, server_id, timestamp, cpu, net_rx, net_tx, boot_time, ping_ct, ping_bd, loss_ct)
@@ -80,6 +85,18 @@ test('migration is local, pages old history, seeds timestamps, and is idempotent
     const chunk = db.prepare('SELECT data FROM sample_chunks').get() as { data: Uint8Array };
     const imported = sampleFromRecord(decodeChunk('samples', chunk.data)[0]!);
     assert.equal(imported.metrics.ping_bd, false);
+    assert.equal(imported.metrics.ram_total, 956);
+    assert.equal(imported.metrics.swap_total, 2_047);
+    assert.equal(imported.metrics.disk_total, 15_228);
+    assert.equal(imported.metrics.cpu_cores, 2);
+    assert.equal(imported.metrics.cpu_info, 'AMD EPYC 7K62 48-Core Processor');
+    assert.deepEqual(imported.metrics.gpu_info, [{ id: 'gpu-0', name: 'Test GPU', info: 1, mem_used: 128, mem_total: 256 }]);
+    assert.equal(imported.metrics.arch, 'amd64');
+    assert.equal(imported.metrics.os, 'Ubuntu 26.04.1 LTS');
+    assert.equal(imported.metrics.kernel_version, '7.0.0-44-generic');
+    assert.equal(imported.metrics.ip_v4, '192.0.2.10');
+    assert.equal(imported.metrics.ip_v6, '2001:db8::10');
+    assert.equal(imported.agentVersion, 'v1.1.4');
     db.close();
   } finally {
     rmSync(directory, { recursive: true, force: true });

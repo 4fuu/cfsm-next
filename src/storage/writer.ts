@@ -12,7 +12,7 @@ import {
   utcDayStart,
   utcMonthStart,
 } from './codec.ts';
-import type { ChunkRecord } from './codec.ts';
+import type { ChunkRecord, StoredSample } from './codec.ts';
 import {
   checkpointStatements,
   readCheckpoint,
@@ -28,7 +28,7 @@ const TYPES = checkpointRecordTypes();
 const CHECKPOINT_INTERVAL_MS = 10 * 60_000;
 
 interface ServerState {
-  latest: Sample | null;
+  latest: StoredSample | null;
   rawHours: Map<number, Sample[]>;
   minuteReducer: RollupReducer;
   minuteBuckets: RollupBucket[];
@@ -263,7 +263,7 @@ export class HistoryWriter {
     await Promise.all([...this.knownServerIds].map((serverId) => this.state(serverId)));
   }
 
-  appendInMemory(serverId: string, samples: readonly Sample[]): void {
+  appendInMemory(serverId: string, samples: readonly StoredSample[]): void {
     const state = this.memoryState(serverId);
     const ordered = [...samples].sort((a, b) => a.ts - b.ts);
     for (const sample of ordered) {
@@ -286,7 +286,7 @@ export class HistoryWriter {
       .map(sampleHistoryPoint);
   }
 
-  latestSync(serverId: string): Sample | null {
+  latestSync(serverId: string): StoredSample | null {
     return this.states.get(serverId)?.latest ?? null;
   }
 
@@ -295,12 +295,12 @@ export class HistoryWriter {
    * first checkpoint (a fresh deploy, or right after a data import) has no
    * `latest` in memory, and the newest raw hour still carries the last report.
    */
-  async latestStored(serverId: string): Promise<Sample | null> {
+  async latestStored(serverId: string): Promise<StoredSample | null> {
     const row = await this.env.DB.prepare('SELECT data FROM sample_chunks WHERE server_id = ? ORDER BY chunk_ts DESC LIMIT 1')
       .bind(serverId)
       .first<{ data: ArrayBuffer }>();
     if (!row) return null;
-    let newest: Sample | null = null;
+    let newest: StoredSample | null = null;
     for (const record of decodeChunk('samples', row.data)) {
       const sample = sampleFromRecord(record);
       if (!newest || sample.ts > newest.ts) newest = sample;

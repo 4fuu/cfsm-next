@@ -12,7 +12,7 @@ export {
   utcDayStart,
   utcMonthStart,
 } from './codec.ts';
-export type { ChunkKind, ChunkRecord, ChunkValue } from './codec.ts';
+export type { ChunkKind, ChunkRecord, ChunkValue, StoredSample } from './codec.ts';
 export {
   HISTORY_POINT_CAPS,
   RAW_STEP_MS,
