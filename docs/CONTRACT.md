@@ -28,7 +28,7 @@ The user's three asks, in priority order:
 | Layer | Choice | Why |
 |---|---|---|
 | Runtime | Cloudflare Workers, TypeScript, `wrangler` 4 | Same platform as before, no servers to run |
-| Ingest + realtime | One SQLite-backed Durable Object (`Hub`), WebSocket **Hibernation** API | Live state and fan-out in one place; hibernation removes duration billing |
+| Ingest + realtime | One SQLite-backed Durable Object (`Hub`). Agent sockets use the standard WebSocket API so the object keeps its open state in memory; browser sockets use the Hibernation API | Live state and fan-out in one place; batching in memory removes the per-report durable write |
 | Raw history | D1, `samples` table, one row per accepted sample | Queryable, bounded by retention |
 | Long history | R2, columnar chunk objects per server per hour | Cheap storage, no row limits; see `docs/HISTORY.md` |
 | Frontend | Server-rendered HTML from the Worker + small vanilla TypeScript islands, bundled with esbuild | The first paint is the finished page; no framework runtime |
@@ -52,7 +52,9 @@ cfsm-next/
     index.ts       Worker entry: routing, static assets, HTML responses
     hub.ts         Hub Durable Object: agent sockets, live state, browser fan-out
     ingest.ts      sample validation, auth, per-server state update
-    history.ts     D1 raw samples, rollups, R2 chunk read/write
+    history.ts     history routes and the loader over src/storage
+    storage/       history engine: chunk codec, rollup reducer, tier planner,
+                   D1 chunk writer and checkpoint, retention (owned by the history thread)
     auth.ts        admin session, app password, turnstile
     settings.ts    site settings load/save, defaults
     notify.ts      offline / resource / expiry / test notifications
@@ -176,22 +178,22 @@ D1 tables (names are fixed):
 - `servers` — one row per server. Columns are the old project's columns plus
   `last_sample_ts INTEGER`, `last_seen_ts INTEGER`. `history_partition_id` is kept for
   import compatibility and is not used for routing.
-- `samples` — raw accepted samples: `(server_id TEXT, ts INTEGER, cpu REAL, load_avg
-  TEXT, net_in_speed REAL, net_out_speed REAL, net_rx REAL, net_tx REAL, ram_used REAL,
-  swap_used REAL, disk_used REAL, disk_read_bps REAL, disk_write_bps REAL,
-  disk_read_iops REAL, disk_write_iops REAL, disk_await_ms REAL, disk_util REAL,
-  processes INTEGER, tcp_conn INTEGER, udp_conn INTEGER, ping_ct INTEGER, ping_cu
-  INTEGER, ping_cm INTEGER, ping_bd INTEGER, ping_node_1..4 INTEGER, loss_ct REAL,
-  loss_cu REAL, loss_cm REAL, loss_bd REAL, loss_node_1..4 REAL, PRIMARY KEY
-  (server_id, ts)) WITHOUT ROWID`.
-- `rollups` — one row per server per bucket per resolution, produced by the Hub alarm:
-  `(server_id, resolution TEXT, bucket_ts INTEGER, n INTEGER, cpu_avg, cpu_max,
-  ram_used_avg, ram_used_max, swap_used_avg, disk_used_avg, net_in_avg, net_in_max,
-  net_out_avg, net_out_max, net_rx_delta, net_tx_delta, load_avg TEXT, processes_avg,
-  tcp_avg, udp_avg, disk_util_avg, ping_ct_avg, ping_ct_max, ping_ct_loss, ping_cu_avg,
-  ping_cu_max, ping_cu_loss, ping_cm_avg, ping_cm_max, ping_cm_loss, ping_bd_avg,
-  ping_bd_max, ping_bd_loss, PRIMARY KEY (server_id, resolution, bucket_ts))
-  WITHOUT ROWID`.
+- `sample_chunks` — raw samples packed into one row per server per UTC hour:
+  `(server_id TEXT, chunk_ts INTEGER, n INTEGER, data BLOB, PRIMARY KEY (server_id,
+  chunk_ts)) WITHOUT ROWID`. `chunk_ts` is the hour start in ms. `data` holds fixed-width
+  little-endian sample records with a version byte at offset 0.
+- `rollup_chunks` — rollup buckets packed into one row per server per resolution per UTC
+  day: `(server_id TEXT, resolution TEXT, chunk_ts INTEGER, n INTEGER, data BLOB, PRIMARY
+  KEY (server_id, resolution, chunk_ts)) WITHOUT ROWID`. `resolution` is `5m` or `1h`.
+  A `1h` row is temporary: it is deleted once the R2 object for that server-day is
+  confirmed.
+- `history_state` — one row per server: `(server_id TEXT PRIMARY KEY, checkpoint_ts
+  INTEGER, r2_written_through INTEGER, r2_confirmed_through INTEGER) WITHOUT ROWID`.
+- `checkpoints` — the Hub's open state, one row per server, rewritten at most every 10
+  minutes: `(server_id TEXT PRIMARY KEY, ts INTEGER, data BLOB) WITHOUT ROWID`. `data`
+  holds the latest sample, the current hour's raw samples, the reducer states, and the
+  open day buckets for `5m` and `1h`. It is the only thing that makes the Hub restartable
+  without losing more than the checkpoint interval.
 - `settings` — `key TEXT PRIMARY KEY, value TEXT`, with `site_options` JSON as before.
 - `webhook_events` — idempotency for the notification webhook.
 - `sessions` — optional server-side session store; only if the signed cookie is not
@@ -207,10 +209,12 @@ R2 layout for long history is in `docs/HISTORY.md`.
 
 | Tier | Resolution | Where | Kept |
 |---|---|---|---|
-| Raw | as reported (1–60 s) | D1 `samples` | 48 hours |
-| 1-minute rollup | 60 s | D1 `rollups` | 30 days |
-| 5-minute rollup | 300 s | D1 `rollups` | 1 year |
-| 1-hour rollup | 3600 s | R2 chunks | 5 years |
+| Raw | as reported, at most one sample per 10 s | D1 `sample_chunks`, one row per server-hour | 48 hours |
+| 5-minute rollup | 300 s | D1 `rollup_chunks`, one row per server-day | 1 year |
+| 1-hour rollup | 3600 s | R2, daily and monthly objects | 5 years |
+
+The 1-minute rollup is computed in memory as the intermediate step between raw samples
+and the 5-minute bucket. It is not stored.
 
 The detail page offers: 10 min, 30 min, 1 h, 6 h, 12 h, 24 h, 7 d, 30 d, 90 d, 1 y, 5 y.
 The old theme's `ALLOWED_HISTORY_HOURS` values (`0.167, 0.5, 1, 6, 12, 24, 48, 96, 168`)
@@ -218,9 +222,16 @@ must all still work.
 
 ## Ingest rules
 
-- The Hub holds the live state for every server in memory and persists it in its own
-  SQLite store, so a browser snapshot never touches D1.
-- One D1 write per accepted sample, batched per alarm tick, never per request.
+- The Hub holds the live state for every server in memory, so a browser snapshot never
+  touches D1. Agent sockets use the standard WebSocket API (`server.accept()`), not the
+  Hibernation API: an object that hibernates loses its memory, and rebuilding it would
+  cost one durable write per report, which is the overhead this design removes. Browser
+  sockets use `ctx.acceptWebSocket()`. The object is billed for duration while an agent
+  is connected, as the old hub was.
+- No durable write on the report path. The Hub's alarm (every 30 s) calls the history
+  writer's `tick(now)`, which rewrites one `checkpoints` row per server at most every 10
+  minutes and writes a closed chunk row when an hour or a day closes.
+- A restart of the Hub loses at most the checkpoint interval (10 minutes) of samples.
 - A sample is rejected (`400`) only if the body is malformed, `id` is unknown, or the
   secret is wrong (`401`). Missing metric fields default as in the old project.
 - Offline detection: a server is offline when `now - last_seen_ts > max(5 min,
