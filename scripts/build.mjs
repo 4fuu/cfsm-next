@@ -2,9 +2,8 @@ import { access, cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/pro
 import { fileURLToPath } from 'node:url'
 import { dirname, relative, resolve } from 'node:path'
 import { build } from 'esbuild'
-import { compile, optimize } from '@tailwindcss/node'
-import { Scanner } from '@tailwindcss/oxide'
 import { classifyDashboardOutputs } from './lib/manifest.mjs'
+import { compileStylesheet } from './lib/styles.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = resolve(root, 'dist')
@@ -21,14 +20,7 @@ for (const [route, input] of [
   ['detail', resolve(root, 'src/render/styles/detail.css')],
   ['admin', resolve(root, 'src/render/admin/index.css')],
 ]) {
-  const compiler = await compile(await readFile(input, 'utf8'), {
-    base: dirname(input),
-    onDependency: () => {},
-  })
-  const scanner = new Scanner({ sources: compiler.sources })
-  const candidates = new Set(scanner.scan())
-  const output = compiler.build([...candidates])
-  await writeFile(resolve(assets, `${route}.css`), optimize(output, { minify: true }).code)
+  await writeFile(resolve(assets, `${route}.css`), await compileStylesheet(input))
 }
 
 const alias = {
