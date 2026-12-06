@@ -68,6 +68,8 @@ The default command is browser-free and is the command used by CI. It runs `npm 
 | Requests before data | HTML document plus `/api/` fetch/XHR requests started before the first animation frame containing a visible fixture server name. This reproduces the baseline's three-request data chain. |
 | All requests before data | Every Resource Timing request started before that frame, plus the HTML document. This is reported separately because the baseline's “3 requests” does not describe all network activity. |
 | DOM nodes | `document.getElementsByTagName('*').length`. |
+| TTFB | Document Navigation Timing `responseStart - requestStart`, reported as `ttfb_ms`. |
+| Document response end | Document Navigation Timing `responseEnd - requestStart`, reported as `document_response_end_ms`; includes TTFB and document transfer. |
 | First paint / FCP | `PerformanceObserver` paint entries. |
 | LCP | Final `largest-contentful-paint` entry observed during the settle window. |
 | CLS | Maximum layout-shift session window, excluding shifts with `hadRecentInput`. |
