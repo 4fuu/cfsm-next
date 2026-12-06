@@ -59,6 +59,25 @@ The old database has received no writes from the new system, so it is intact. An
 the new Worker accepted during the window are lost on rollback; they are at most a few
 minutes of samples.
 
+## Rotate the API_SECRET after the project is live
+
+The user decided on 2026-12-06 to rotate after cutover, not before, and that the rotation
+needs only three things updated: the Amp global secret `CFSM_API_SECRET`, the `API_SECRET`
+on the Worker that is then serving `status.4fwu.com`, and the `SECRET=` value in each
+agent's config on the six servers. The user authorized the coordinating thread to do it.
+
+Order, so that agents are never left reporting to a secret the Worker rejects for long:
+
+1. Generate a new 32-byte random value.
+2. Write it into each agent's config and restart the agents. They fail with 401 and back
+   off for 120 s; this window is expected.
+3. Set it as `API_SECRET` on the live Worker, then as the Amp global secret
+   `CFSM_API_SECRET` (personal scope) and the project secret for `4fu/cfsm-next`.
+4. Confirm every server reports again and that no 401 appears in the Worker logs.
+
+The new Worker is deployed with a value the agents already use, so this rotation is the
+last step, not a prerequisite for cutover.
+
 ## Known damage from the baseline measurement
 On 2026-12-06 the ingest benchmark was run against the live worker using a real server
 id (`us-la-2`, `6c7b5747-4912-42dd-9a78-f88e623ff00e`) and a fabricated payload. Effects:
