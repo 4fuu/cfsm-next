@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 
 import { InIcon, OutIcon } from "@/components/icons"
 import { RouteBadge, RouteStrip } from "@/components/RouteBadge"
@@ -641,8 +641,11 @@ function TrafficFill({ node, height }: { node: Node; height: number }) {
   // A gradient id inside `url(#…)` must not carry useId's punctuation.
   const gid = `tf${useId().replace(/[^\w-]/g, "")}`
   const [hover, setHover] = useState<number | null>(null)
-  // `node` changes whenever its metrics do, which is also when a new sample lands.
-  const history = useMemo(() => (node.online ? evenGrain(nodeThroughput(node.id)) : []), [node])
+  const [history, setHistory] = useState<TrafficPoint[]>([])
+  useEffect(() => {
+    // The server and the first client render both start empty; live samples arrive after hydration.
+    setHistory(node.online ? evenGrain(nodeThroughput(node.id)) : [])
+  }, [node])
   const model = useMemo(() => {
     if (history.length < 2) return null
     const peakRx = Math.max(...history.map((p) => p.rx))
@@ -1058,6 +1061,12 @@ function probeSummary(line: ProbeLine, hours: number, realtimeOnly: boolean) {
 }
 
 function ProbeBlocks({ line, realtimeOnly, className }: { line: ProbeLine; realtimeOnly: boolean; className?: string }) {
+  const clockKey = `${realtimeOnly ? "seconds" : "minutes"}:${line.slotTimes.join(",")}`
+  const [clock, setClock] = useState<{ key: string; labels: string[] } | null>(null)
+  useEffect(() => {
+    setClock({ key: clockKey, labels: line.slotTimes.map((ts) => hhmm(ts, realtimeOnly)) })
+  }, [clockKey])
+  const labels = clock?.key === clockKey ? clock.labels : null
   return (
     <span
       className={cn("-mr-px flex min-w-0", className)}
@@ -1068,7 +1077,7 @@ function ProbeBlocks({ line, realtimeOnly, className }: { line: ProbeLine; realt
         <span
           key={i}
           className="h-full min-w-0 flex-1 pr-px"
-          data-tip={`${v === undefined ? t("未采样") : hhmm(line.slotTimes[i], realtimeOnly)} · ${v === undefined ? t("无数据") : ms(v)}`}
+          data-tip={`${v === undefined ? t("未采样") : labels?.[i] ?? t("近期")} · ${v === undefined ? t("无数据") : ms(v)}`}
         >
           <span className={cn("block h-full w-full rounded-[1px]", shade(v, line.typical))} />
         </span>
