@@ -96,29 +96,33 @@ function listFiles(directory) {
 export function analyzeDist(distDirectory) {
   if (!existsSync(distDirectory)) return { available: false, reason: `${relative(repoRoot, distDirectory) || distDirectory} is absent` };
   const htmlPath = resolve(distDirectory, 'index.html');
-  if (!existsSync(htmlPath)) return { available: false, reason: `${relative(repoRoot, htmlPath) || htmlPath} is absent` };
-  const assets = listFiles(distDirectory).map((path) => {
+  const files = listFiles(distDirectory);
+  if (files.length === 0) return { available: false, reason: `${relative(repoRoot, distDirectory) || distDirectory} contains no files` };
+  const hasHtml = existsSync(htmlPath);
+  const assets = files.map((path) => {
     const extension = extname(path).toLowerCase();
     const type = path === htmlPath ? 'document' : extension === '.js' || extension === '.mjs' ? 'script' : extension === '.css' ? 'stylesheet' : /\.(woff2?|ttf|otf)$/.test(extension) ? 'font' : /\.(svg|png|jpe?g|webp|gif|ico)$/.test(extension) ? 'image' : 'other';
     return { path: relative(distDirectory, path), type, compressed_bytes: gzipSync(readFileSync(path), { level: 9 }).byteLength };
   });
   const sum = (type) => assets.filter((asset) => asset.type === type).reduce((total, asset) => total + asset.compressed_bytes, 0);
-  const html = readFileSync(htmlPath, 'utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+  const html = hasHtml ? readFileSync(htmlPath, 'utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '') : '';
   const names = fixtureServerNames();
+  const htmlHasServerName = hasHtml && names.some((name) => html.includes(name));
   return {
     available: true,
+    has_html: hasHtml,
     metrics: {
       compressed_transfer_bytes: assets.reduce((total, asset) => total + asset.compressed_bytes, 0),
       js_compressed_bytes: sum('script'),
       css_compressed_bytes: sum('stylesheet'),
       font_files: assets.filter((asset) => asset.type === 'font').length,
       font_compressed_bytes: sum('font'),
-      requests_before_data: names.some((name) => html.includes(name)) ? 1 : null,
+      requests_before_data: htmlHasServerName ? 1 : null,
       cumulative_layout_shift: null,
       long_tasks_count: null,
     },
     assets,
-    html_has_fixture_server_name: names.some((name) => html.includes(name)),
+    html_has_fixture_server_name: htmlHasServerName,
   };
 }
 
@@ -236,7 +240,7 @@ async function main() {
   const evaluation = evaluateInput(input, budget, historyCaps, options.requireAll);
   const rows = [...evaluation.rows];
   if (!options.input && !options.browser) {
-    rows.unshift({ metric: 'Static build analysis', measured: staticResult?.available ? `${staticResult.assets.length} assets` : 'not measured', limit: 'dist/index.html', status: staticResult?.available ? 'PASS' : 'SKIP', note: staticResult?.reason || 'gzip level 9' });
+    rows.unshift({ metric: 'Static build analysis', measured: staticResult?.available ? `${staticResult.assets.length} assets` : 'not measured', limit: 'dist/', status: staticResult?.available ? 'PASS' : 'SKIP', note: staticResult?.available ? (staticResult.has_html ? 'gzip level 9' : 'gzip level 9; no index.html (server-rendered), HTML checks need --browser') : staticResult?.reason });
   }
   const retentionPassed = retention.length > 0;
   rows.push({ metric: 'History retention policy', measured: `${retention.length} tiers parsed`, limit: 'docs/HISTORY.md', status: retentionPassed ? 'PASS' : 'FAIL', note: retention.map((tier) => `${tier.tier} ${tier.kept}`).join(', ') });
