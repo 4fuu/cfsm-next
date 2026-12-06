@@ -2,7 +2,7 @@ import { createElement as h } from 'preact/compat'
 import renderToString from 'preact-render-to-string'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { CardPing, PingConfig, type PingLayout, type PingSettings, type PingStyle } from '../CardPing'
+import { CardPing, PingConfig, preloadPingVariant, type PingLayout, type PingSettings, type PingStyle } from '../CardPing'
 import { NodeCard } from '../NodeCard'
 import { NodeTable } from '../NodeTable'
 import { Flag } from '../Flag'
@@ -77,7 +77,7 @@ describe('node card SSR markup', () => {
     expect(html).toContain('opacity-45')
   })
 
-  it('renders every empty-probe mode, including the offline traffic message', () => {
+  it('renders every empty-probe mode, including the offline traffic message', async () => {
     const online = liveServerToNode(FIXTURE_SERVERS[0]!)
     const server = { ...online.cfsmServer }
     for (const key of ['ping_ct', 'ping_cu', 'ping_cm', 'ping_bd', 'ping_node_1', 'ping_node_2', 'ping_node_3', 'ping_node_4', 'loss_ct', 'loss_cu', 'loss_cm', 'loss_bd', 'loss_node_1', 'loss_node_2', 'loss_node_3', 'loss_node_4'] as const) {
@@ -87,6 +87,7 @@ describe('node card SSR markup', () => {
     const offline = { ...empty, online: false }
 
     expect(renderToString(ping(empty, { emptyMode: 'compact' }))).toBe('')
+    await preloadPingVariant('blocks', 'info')
     expect(renderToString(ping(empty, { emptyMode: 'info' }))).toContain('正在记录实时流量…')
     expect(renderToString(ping(offline, { emptyMode: 'info' }))).toContain('离线，暂无实时流量')
     const placeholder = renderToString(ping(empty, { emptyMode: 'placeholder' }))
@@ -106,8 +107,9 @@ describe('latency styles and layouts', () => {
   ]
 
   for (const [style, layout, marker] of cases) {
-    it(`renders ${style} / ${layout}`, () => {
+    it(`renders ${style} / ${layout}`, async () => {
       const node = liveServerToNode(FIXTURE_SERVERS[0]!)
+      await preloadPingVariant(style, 'compact')
       const html = renderToString(ping(node, { style, layout }))
 
       expect(html).toContain(marker)
@@ -117,8 +119,12 @@ describe('latency styles and layouts', () => {
       if (layout === 'grid') expect(html).toContain('grid-cols-2')
       else expect(html).not.toContain('grid-cols-2')
       if (style === 'blocks') expect(count(html, '延迟色块')).toBe(3)
-      if (style === 'chart') expect(count(html, '<path')).toBe(3)
+      if (style === 'chart') {
+        expect(count(html, '<path')).toBe(3)
+        expect(html).toContain(`min-height:${layout === 'grid' ? 117 : 139}px`)
+      }
       if (style === 'compact') {
+        expect(html).toContain(`min-height:${layout === 'grid' ? 42 : 66}px`)
         expect(html).not.toContain('延迟色块')
         expect(html).not.toContain('三网延迟迷你折线图')
       }
