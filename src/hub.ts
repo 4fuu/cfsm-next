@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { IngestError, describeAgentConfig, normalizeMetrics, parseReport, toWireSamples, updateResponse } from './ingest.ts';
+import { IngestError, describeAgentConfig, mergeSampleMetrics, normalizeMetrics, parseReport, sampleHasProbes, toWireSamples, updateResponse } from './ingest.ts';
 import type { ParsedReport, SettingsValues } from './ingest.ts';
 import { listServers, serverFromRow } from './history.ts';
 import type { StoredServer } from './history.ts';
@@ -254,11 +254,14 @@ export class Hub extends DurableObject<Env> {
     const now = Date.now();
     const latest = report.samples.at(-1);
     if (latest) {
-      state.metrics = latest.metrics;
+      state.metrics = mergeSampleMetrics(state.metrics, latest);
       state.lastUpdated = latest.ts;
       state.lastSeenTs = now;
       if (report.agentVersion) state.agentVersion = report.agentVersion;
+      // Only a sample that carries probes adds a point; a fast frame has none
+      // and would otherwise blank the window.
       for (const sample of report.samples) {
+        if (!sampleHasProbes(sample)) continue;
         const point = latencyPoint(sample.ts, sample.metrics);
         const loss = lossPoint(sample.ts, sample.metrics);
         if (state.latencyWindow.at(-1)?.ts === point.ts) state.latencyWindow[state.latencyWindow.length - 1] = point;
@@ -270,7 +273,7 @@ export class Hub extends DurableObject<Env> {
       if (state.lossWindow.length > 120) state.lossWindow.splice(0, state.lossWindow.length - 120);
       state.lastReport = {
         reportTs: now,
-        samples: report.samples.slice(-300).map((sample) => ({ ts: sample.ts, data: { ...sample.metrics, ping_ct: sample.metrics.ping.ct, ping_cu: sample.metrics.ping.cu, ping_cm: sample.metrics.ping.cm, ping_bd: sample.metrics.ping.bd, ping_node_1: sample.metrics.ping.node_1, ping_node_2: sample.metrics.ping.node_2, ping_node_3: sample.metrics.ping.node_3, ping_node_4: sample.metrics.ping.node_4, loss_ct: sample.metrics.loss.ct, loss_cu: sample.metrics.loss.cu, loss_cm: sample.metrics.loss.cm, loss_bd: sample.metrics.loss.bd, loss_node_1: sample.metrics.loss.node_1, loss_node_2: sample.metrics.loss.node_2, loss_node_3: sample.metrics.loss.node_3, loss_node_4: sample.metrics.loss.node_4 } })),
+        samples: toWireSamples(report.samples.slice(-300)).map((sample) => ({ ts: sample.ts, data: sample.metrics as Record<string, unknown> })),
       };
       this.pendingServerTimes.set(report.id, { lastSampleTs: latest.ts, lastSeenTs: now });
       this.broadcastChanged([report.id]);

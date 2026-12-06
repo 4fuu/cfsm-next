@@ -224,3 +224,49 @@ test('a fresh Hub with imported raw chunks restores metrics and static facts whi
   assert.equal(never?.is_online, false);
   assert.equal(never?.cpu, 0);
 });
+
+test('a fast WebSocket frame keeps the machine facts and probes of the last full report', async () => {
+  const Hub = await loadHub();
+  const db = new D1Adapter();
+  const env = { DB: db as unknown as D1Database, API_SECRET: 'reload-secret' };
+  const storage = new ObjectStorage();
+  db.db.prepare('INSERT INTO servers (id, name) VALUES (?, ?)').run('reported', 'Reported');
+  const ctx = { storage, getWebSockets: () => [] };
+  const hub = new Hub(ctx, env);
+  const now = Date.now();
+  const full = await hub.fetch(new Request('https://hub/update', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id: 'reported', secret: 'reload-secret', samples: [{ ts: now - 60_000, metrics: {
+      cpu: 12, ram_total: 1024, ram_used: 400, disk_total: 100, disk_used: 20, cpu_cores: 4, os: 'Debian GNU/Linux 12', arch: 'x86_64',
+      net_rx: 5_000, net_tx: 6_000, ping_ct: 150, ping_cu: 171, loss_ct: 0,
+    } }] }),
+  }));
+  assert.equal(full.status, 200);
+
+  const fast = await hub.fetch(new Request('https://hub/update', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id: 'reported', secret: 'reload-secret', samples: [{ ts: now, metrics: { cpu: 33, ram_used: 512, net_in_speed: 900 } }] }),
+  }));
+  assert.equal(fast.status, 200);
+
+  const body = await (await hub.fetch(new Request('https://hub/state'))).json() as {
+    servers: Array<Record<string, unknown>>;
+    latestReportUpdates: Array<{ samples: Array<{ ts: number; data: Record<string, unknown> }> }>;
+  };
+  const server = body.servers[0]!;
+  assert.equal(server.cpu, 33);
+  assert.equal(server.ram_used, 512);
+  assert.equal(server.net_in_speed, 900);
+  assert.equal(server.cpu_cores, 4);
+  assert.equal(server.os, 'Debian GNU/Linux 12');
+  assert.equal(server.arch, 'x86_64');
+  assert.equal(server.disk_total, 100);
+  assert.equal(server.net_rx, 5_000);
+  assert.equal(server.ping_ct, 150);
+  assert.equal(server.ping_cu, 171);
+  assert.deepEqual((server.ping as Array<{ ts: number; ct?: number }>).map((point) => point.ct), [150]);
+  const fastSample = body.latestReportUpdates[0]!.samples.at(-1)!;
+  assert.deepEqual(Object.keys(fastSample.data).sort(), ['cpu', 'net_in_speed', 'ram_used']);
+});

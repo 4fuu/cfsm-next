@@ -7,6 +7,39 @@ export type SettingsValues = Record<string, unknown>;
 export interface NormalizedSample {
   ts: number;
   metrics: LiveMetrics;
+  /** The fields the agent actually sent: a fast WebSocket frame carries only a few. */
+  raw: Record<string, unknown>;
+}
+
+/** Every metric except the probe maps and disk I/O, which are handled apart. */
+const SCALAR_KEYS = [
+  'cpu', 'load_avg', 'net_in_speed', 'net_out_speed', 'net_rx', 'net_tx', 'net_rx_monthly', 'net_tx_monthly',
+  'ram_total', 'ram_used', 'swap_total', 'swap_used', 'disk_total', 'disk_used', 'processes', 'tcp_conn', 'udp_conn',
+  'cpu_cores', 'cpu_info', 'gpu_info', 'arch', 'os', 'kernel_version', 'boot_time', 'ip_v4', 'ip_v6',
+] as const;
+
+export function sampleHasProbes(sample: NormalizedSample): boolean {
+  return PROBE_KEYS.some(key => `ping_${key}` in sample.raw || `loss_${key}` in sample.raw);
+}
+
+/**
+ * A sample laid over the metrics already held: a frame that omits a field
+ * leaves the last known value in place, as the previous Worker did.
+ */
+export function mergeSampleMetrics(current: LiveMetrics, sample: NormalizedSample): LiveMetrics {
+  const next: LiveMetrics = { ...current, ping: { ...current.ping }, loss: { ...current.loss } };
+  const source = sample.metrics as unknown as Record<string, unknown>;
+  const target = next as unknown as Record<string, unknown>;
+  for (const key of SCALAR_KEYS) if (key in sample.raw) target[key] = source[key];
+  if ('disk' in sample.raw) {
+    if (sample.metrics.disk) next.disk = sample.metrics.disk;
+    else delete next.disk;
+  }
+  for (const key of PROBE_KEYS) {
+    if (`ping_${key}` in sample.raw) next.ping[key] = sample.metrics.ping[key];
+    if (`loss_${key}` in sample.raw) next.loss[key] = sample.metrics.loss[key];
+  }
+  return next;
 }
 
 export interface ParsedReport {
@@ -92,27 +125,16 @@ function normalizeDisk(value: unknown): DiskIo | undefined {
 }
 
 export function toWireSamples(samples: NormalizedSample[]): Sample[] {
-  return samples.map(({ ts, metrics }) => {
-    const { ping, loss, gpu_info, ...rest } = metrics;
-    let gpu: GpuItem[] | null = null;
-    if (Array.isArray(gpu_info)) gpu = gpu_info;
-    else if (gpu_info) {
-      try {
-        const parsed = JSON.parse(gpu_info) as unknown;
-        if (Array.isArray(parsed)) gpu = parsed as GpuItem[];
-      } catch { /* legacy string is not structured GPU data */ }
+  return samples.map(({ ts, metrics, raw }) => {
+    const wire: Record<string, unknown> = {};
+    const source = metrics as unknown as Record<string, unknown>;
+    for (const key of SCALAR_KEYS) if (key in raw) wire[key] = source[key];
+    if ('disk' in raw && metrics.disk) wire.disk = metrics.disk;
+    for (const key of PROBE_KEYS) {
+      if (`ping_${key}` in raw) wire[`ping_${key}`] = metrics.ping[key];
+      if (`loss_${key}` in raw) wire[`loss_${key}`] = metrics.loss[key];
     }
-    return {
-      ts,
-      metrics: {
-        ...rest,
-        gpu_info: gpu,
-        ping_ct: ping.ct, ping_cu: ping.cu, ping_cm: ping.cm, ping_bd: ping.bd,
-        ping_node_1: ping.node_1, ping_node_2: ping.node_2, ping_node_3: ping.node_3, ping_node_4: ping.node_4,
-        loss_ct: loss.ct, loss_cu: loss.cu, loss_cm: loss.cm, loss_bd: loss.bd,
-        loss_node_1: loss.node_1, loss_node_2: loss.node_2, loss_node_3: loss.node_3, loss_node_4: loss.node_4,
-      },
-    };
+    return { ts, metrics: wire as Sample['metrics'] };
   });
 }
 
@@ -195,10 +217,10 @@ export function parseReport(input: unknown, expectedSecret: string): ParsedRepor
     if (!isObject(item)) throw new IngestError(400, 'invalid_body', 'Invalid sample');
     const metrics = item.metrics ?? item.data ?? item.payload ?? item;
     if (!isObject(metrics)) throw new IngestError(400, 'invalid_body', 'Invalid sample metrics');
-    samples.push({ ts: normalizeTimestamp(item.ts ?? item.timestamp ?? metrics.timestamp, now), metrics: normalizeMetrics(metrics) });
+    samples.push({ ts: normalizeTimestamp(item.ts ?? item.timestamp ?? metrics.timestamp, now), metrics: normalizeMetrics(metrics), raw: metrics });
   }
   if (samples.length === 0 && isObject(input.metrics)) {
-    samples.push({ ts: normalizeTimestamp(input.metrics.timestamp, now), metrics: normalizeMetrics(input.metrics) });
+    samples.push({ ts: normalizeTimestamp(input.metrics.timestamp, now), metrics: normalizeMetrics(input.metrics), raw: input.metrics });
   }
   if (samples.length === 0 && !correctionAck) throw new IngestError(400, 'invalid_body', 'Missing metrics');
   samples.sort((left, right) => left.ts - right.ts);
