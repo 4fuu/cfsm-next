@@ -212,6 +212,11 @@ export function parseReport(input: unknown, expectedSecret: string): ParsedRepor
   const correctionAck = Object.prototype.hasOwnProperty.call(input, 'rx_correction') || Object.prototype.hasOwnProperty.call(input, 'tx_correction');
   const rawSamples = Array.isArray(input.samples) ? input.samples : Array.isArray(input.batch) ? input.batch : [];
   const now = Date.now();
+  // An agent report carries the full figures in a top-level `metrics` object and
+  // the fast figures in `samples`. The latest sample is laid over the report's
+  // own figures, so the machine facts and probes that only the report holds are
+  // kept; a frame with samples alone stays a partial update.
+  const reportMetrics = isObject(input.metrics) ? input.metrics : null;
   const samples: NormalizedSample[] = [];
   for (const item of rawSamples) {
     if (!isObject(item)) throw new IngestError(400, 'invalid_body', 'Invalid sample');
@@ -219,8 +224,14 @@ export function parseReport(input: unknown, expectedSecret: string): ParsedRepor
     if (!isObject(metrics)) throw new IngestError(400, 'invalid_body', 'Invalid sample metrics');
     samples.push({ ts: normalizeTimestamp(item.ts ?? item.timestamp ?? metrics.timestamp, now), metrics: normalizeMetrics(metrics), raw: metrics });
   }
-  if (samples.length === 0 && isObject(input.metrics)) {
-    samples.push({ ts: normalizeTimestamp(input.metrics.timestamp, now), metrics: normalizeMetrics(input.metrics), raw: input.metrics });
+  if (reportMetrics) {
+    if (samples.length === 0) {
+      samples.push({ ts: normalizeTimestamp(reportMetrics.timestamp, now), metrics: normalizeMetrics(reportMetrics), raw: reportMetrics });
+    } else {
+      const last = samples[samples.length - 1]!;
+      const raw = { ...reportMetrics, ...last.raw };
+      samples[samples.length - 1] = { ts: last.ts, metrics: normalizeMetrics(raw), raw };
+    }
   }
   if (samples.length === 0 && !correctionAck) throw new IngestError(400, 'invalid_body', 'Missing metrics');
   samples.sort((left, right) => left.ts - right.ts);

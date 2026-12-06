@@ -295,3 +295,43 @@ test('the agent ack hints a full report on the report cadence', async () => {
   assert.equal(ack.nextWssReportAfterMs, 60_000);
   assert.equal(typeof (ack.payload as Record<string, unknown>).collect_interval, 'number');
 });
+
+test('a report with top-level metrics and fast samples keeps the full figures', async () => {
+  const Hub = await loadHub();
+  const db = new D1Adapter();
+  const env = { DB: db as unknown as D1Database, API_SECRET: 'reload-secret' };
+  const storage = new ObjectStorage();
+  db.db.prepare('INSERT INTO servers (id, name) VALUES (?, ?)').run('reported', 'Reported');
+  const ctx = { storage, getWebSockets: () => [] };
+  const hub = new Hub(ctx, env);
+  const now = Date.now();
+  // The shape an installed agent sends: the full figures in `metrics` and the
+  // seven fast fields in every sample.
+  const report = await hub.fetch(new Request('https://hub/update', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      id: 'reported', secret: 'reload-secret',
+      metrics: { cpu: '20', ram_total: '1024', ram_used: '512', swap_total: '2048', swap_used: '64', disk_total: '100', disk_used: '20', load_avg: '0.5 0.4 0.3', boot_time: '1700000000000', net_rx: '5000', net_tx: '6000', net_rx_monthly: '50', net_tx_monthly: '60', os: 'Debian GNU/Linux 12', arch: 'x86_64', kernel_version: '6.1.0', cpu_info: 'Demo CPU', cpu_cores: '4', processes: '142', tcp_conn: '86', udp_conn: '17', ip_v4: '1', ip_v6: '0', ping_ct: '154', ping_cu: '171', loss_ct: '0', loss_cu: '5' },
+      samples: [{ ts: now - 2_000, metrics: { cpu: '19', ram_total: '1024', ram_used: '510', swap_total: '2048', swap_used: '64', net_in_speed: '900', net_out_speed: '800' } }, { ts: now, metrics: { cpu: '20', ram_total: '1024', ram_used: '512', swap_total: '2048', swap_used: '64', net_in_speed: '950', net_out_speed: '850' } }],
+    }),
+  }));
+  assert.equal(report.status, 200);
+
+  const body = await (await hub.fetch(new Request('https://hub/state'))).json() as { servers: Array<Record<string, unknown>> };
+  const server = body.servers[0]!;
+  assert.equal(server.cpu, 20);
+  assert.equal(server.net_in_speed, 950);
+  assert.equal(server.cpu_cores, 4);
+  assert.equal(server.os, 'Debian GNU/Linux 12');
+  assert.equal(server.arch, 'x86_64');
+  assert.equal(server.kernel_version, '6.1.0');
+  assert.equal(server.disk_total, 100);
+  assert.equal(server.net_rx, 5_000);
+  assert.equal(server.net_tx_monthly, 60);
+  assert.equal(server.processes, 142);
+  assert.equal(server.ping_ct, 154);
+  assert.equal(server.ping_cu, 171);
+  assert.equal(server.loss_cu, 5);
+  assert.equal(server.load_avg, '0.5 0.4 0.3');
+});
