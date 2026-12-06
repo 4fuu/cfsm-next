@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { HISTORY_SCHEMA_SQL } from '../src/storage/d1.ts';
+import { encodeChunk, sampleRecord } from '../src/storage/codec.ts';
 
 class D1Adapter {
   readonly db = new DatabaseSync(':memory:');
@@ -129,6 +130,38 @@ test('a fresh Hub restores the checkpoint latest sample and online state', async
   assert.equal(reported?.ping.ct, 154);
   assert.equal(reported?.is_online, true);
   assert.ok((reported?.last_seen_ts ?? 0) >= now);
+  assert.equal(never?.is_online, false);
+  assert.equal(never?.cpu, 0);
+});
+
+test('a fresh Hub with no checkpoint restores the newest stored raw sample', async () => {
+  const Hub = await loadHub();
+  const db = new D1Adapter();
+  const env = { DB: db as unknown as D1Database, API_SECRET: 'reload-secret' };
+  const storage = new ObjectStorage();
+  const ctx = { storage, getWebSockets: () => [] };
+  const now = Date.now();
+  const hour = Math.floor(now / 3_600_000) * 3_600_000;
+  db.db.prepare('INSERT INTO servers (id, name, last_seen_ts) VALUES (?, ?, ?)').run('imported', 'Imported', now - 120_000);
+  db.db.prepare('INSERT INTO servers (id, name) VALUES (?, ?)').run('never', 'Never');
+  const samples = [60_000, 120_000, 180_000].map((offset, index) => ({
+    ts: hour + offset,
+    metrics: { cpu: 10 + index, load_avg: '0.10 0.20 0.30', ram_used: 300 + index, ram_total: 1024, disk_used: 20, disk_total: 100, net_in_speed: 1_000 + index, ping_ct: 150 + index, loss_ct: 0 },
+  }));
+  db.db.prepare('INSERT INTO sample_chunks (server_id, chunk_ts, n, data) VALUES (?, ?, ?, ?)')
+    .run('imported', hour, samples.length, encodeChunk('samples', samples.map(sampleRecord)));
+
+  const hub = new Hub(ctx, env);
+  const response = await hub.fetch(new Request('https://hub/state'));
+  const body = await response.json() as { servers: Array<{ id: string; cpu: number; ram_used: number; net_in_speed: number; is_online: boolean; last_seen_ts: number; ping: { ct: number | null } }> };
+  const imported = body.servers.find((server) => server.id === 'imported');
+  const never = body.servers.find((server) => server.id === 'never');
+  assert.equal(imported?.cpu, 12);
+  assert.equal(imported?.ram_used, 302);
+  assert.equal(imported?.net_in_speed, 1_002);
+  assert.equal(imported?.ping.ct, 152);
+  assert.equal(imported?.is_online, true);
+  assert.ok((imported?.last_seen_ts ?? 0) >= now - 120_000);
   assert.equal(never?.is_online, false);
   assert.equal(never?.cpu, 0);
 });

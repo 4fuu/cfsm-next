@@ -121,7 +121,10 @@ export class Hub extends DurableObject<Env> {
       for (const server of servers) this.states.set(server.id, emptyState(server));
     }
     for (const state of this.states.values()) {
-      const latest = this.writer.latest(state.server.id);
+      let latest = this.writer.latest(state.server.id);
+      if (!latest) {
+        try { latest = await this.writer.latestStored(state.server.id); } catch (error) { console.warn('[hub] stored sample lookup failed', error instanceof Error ? error.message : String(error)); }
+      }
       if (!latest) continue;
       state.metrics = normalizeMetrics(latest.metrics);
       state.lastUpdated = latest.ts;

@@ -290,6 +290,24 @@ export class HistoryWriter {
     return this.states.get(serverId)?.latest ?? null;
   }
 
+  /**
+   * The newest sample in the stored raw chunks. A Hub that starts before its
+   * first checkpoint (a fresh deploy, or right after a data import) has no
+   * `latest` in memory, and the newest raw hour still carries the last report.
+   */
+  async latestStored(serverId: string): Promise<Sample | null> {
+    const row = await this.env.DB.prepare('SELECT data FROM sample_chunks WHERE server_id = ? ORDER BY chunk_ts DESC LIMIT 1')
+      .bind(serverId)
+      .first<{ data: ArrayBuffer }>();
+    if (!row) return null;
+    let newest: Sample | null = null;
+    for (const record of decodeChunk('samples', row.data)) {
+      const sample = sampleFromRecord(record);
+      if (!newest || sample.ts > newest.ts) newest = sample;
+    }
+    return newest;
+  }
+
   private async state(serverId: string): Promise<ServerState> {
     this.knownServerIds.add(serverId);
     const existing = this.states.get(serverId);
