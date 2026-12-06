@@ -4,6 +4,13 @@ name = "cfsm-next"
 main = "src/index.ts"
 compatibility_date = "2025-10-01"
 compatibility_flags = ["nodejs_compat"]
+tsconfig = "src/render/tsconfig.json"
+
+[alias]
+react = "preact/compat"
+"react-dom" = "preact/compat"
+"react-dom/client" = "preact/compat"
+"react/jsx-runtime" = "preact/jsx-runtime"
 
 [assets]
 directory = "./dist"
