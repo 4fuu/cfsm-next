@@ -1,0 +1,113 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { constantTimeEqual, hashPassword, md5Hex, verifyPassword } from '../src/crypto.ts';
+import { buildAgentConfig, normalizeMetrics, parseReport, toWireSamples, updateResponse } from '../src/ingest.ts';
+import { generateToken, verifyToken } from '../src/auth.ts';
+import { sendNotification } from '../src/notify.ts';
+import { normalizedPageUrl } from '../src/cache.ts';
+import { DEFAULT_SETTINGS } from '../src/settings.ts';
+import { FIXTURE_SERVERS } from './fixtures.ts';
+
+test('page cache keys collapse language parameters', () => {
+  assert.equal(normalizedPageUrl('https://example.test/?lang=en&b=2&a=1'), normalizedPageUrl('https://example.test/?language=zh&a=1&b=2'));
+});
+
+test('MD5 matches the standard known vector', async () => {
+  assert.equal(await md5Hex('abc'), '900150983cd24fb0d6963f7d28e17f72');
+});
+
+test('metric normalization accepts numeric strings and preserves probe states', () => {
+  const metrics = normalizeMetrics({
+    cpu: '12.5', ram_total: '8192', processes: '42', ping_ct: '23', ping_cu: false,
+    ping_cm: null, ping_bd: 'false', loss_ct: '0', loss_cu: 'false', loss_cm: null,
+    disk: { read_bps: '4096', write_bps: 0, read_iops: 0, write_iops: 0, await_ms: 0, util: 0 },
+  });
+  assert.equal(metrics.cpu, 12.5);
+  assert.equal(metrics.ram_total, 8192);
+  assert.equal(metrics.processes, 42);
+  assert.deepEqual(metrics.ping, { ct: 23, cu: false, cm: null, bd: false, node_1: false, node_2: false, node_3: false, node_4: false });
+  assert.deepEqual(metrics.loss, { ct: 0, cu: false, cm: null, bd: false, node_1: false, node_2: false, node_3: false, node_4: false });
+  assert.equal(metrics.disk?.read_bps, 4096);
+});
+
+test('report validation rejects malformed bodies and wrong secrets', () => {
+  assert.throws(() => parseReport(null, 'secret'), error => error instanceof Error && 'status' in error && error.status === 400);
+  assert.throws(() => parseReport({ id: 'node-1', secret: 'wrong', metrics: {} }, 'secret'), error => error instanceof Error && 'status' in error && error.status === 401);
+  const report = parseReport({ id: 'node-1', secret: 'secret', metrics: { cpu: '7' } }, 'secret');
+  assert.equal(report.samples.length, 1);
+  assert.equal(report.samples[0]?.metrics.cpu, 7);
+});
+
+test('agent config response echoes schema, returns MD5, then 204 on match', async () => {
+  const server = FIXTURE_SERVERS[0]!;
+  const descriptor = await buildAgentConfig(server, DEFAULT_SETTINGS, 5);
+  const params = new URLSearchParams(descriptor.body);
+  assert.equal(params.get('schema_version'), '5');
+  assert.equal(params.get('collect_interval'), '2');
+  assert.equal(params.get('report_interval'), '60');
+  assert.equal(params.get('wss_report_interval'), '2');
+  assert.equal(params.get('connection_mode'), 'auto');
+  assert.equal(params.get('ping_mode'), 'tcp');
+  assert.ok(params.has('node_1'));
+  assert.equal(descriptor.md5, await md5Hex(descriptor.body));
+  assert.match(descriptor.md5, /^[0-9a-f]{32}$/);
+
+  const first = await updateResponse(new Request('https://example.test/update', { headers: { 'X-Agent-Config-Schema': '5', 'X-Agent-Config-Md5': 'none' } }), server, DEFAULT_SETTINGS);
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get('x-agent-config-md5'), descriptor.md5);
+  assert.equal(await first.text(), descriptor.body);
+  const second = await updateResponse(new Request('https://example.test/update', { headers: { 'X-Agent-Config-Schema': '5', 'X-Agent-Config-Md5': descriptor.md5 } }), server, DEFAULT_SETTINGS);
+  assert.equal(second.status, 204);
+  const legacy = await updateResponse(new Request('https://example.test/update'), server, DEFAULT_SETTINGS);
+  assert.equal(legacy.status, 200);
+  assert.equal(await legacy.text(), 'OK');
+});
+
+test('wire samples preserve all probe states for the history writer', () => {
+  const report = parseReport({
+    id: 'node-1', secret: 'secret', samples: [{ ts: 123, metrics: { cpu: '7', ping_ct: false, ping_cu: null, ping_cm: '25', loss_ct: '0', loss_cu: false } }],
+  }, 'secret');
+  const sample = toWireSamples(report.samples)[0]!;
+  assert.equal(sample.metrics.cpu, 7);
+  assert.equal(sample.metrics.ping_ct, false);
+  assert.equal(sample.metrics.ping_cu, null);
+  assert.equal(sample.metrics.ping_cm, 25);
+  assert.equal(sample.metrics.loss_ct, 0);
+  assert.equal(sample.metrics.loss_cu, false);
+});
+
+test('custom webhook posts JSON with title and content', async () => {
+  const originalFetch = globalThis.fetch;
+  const captured: { body?: Record<string, unknown> } = {};
+  globalThis.fetch = async (_input, init) => {
+    captured.body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return new Response('', { status: 200 });
+  };
+  try {
+    const error = await sendNotification({
+      ...DEFAULT_SETTINGS,
+      notification_webhook_enabled: 'true',
+      notification_webhook_url: 'https://example.test/webhook',
+      notification_webhook_method: 'POST',
+      notification_webhook_format: 'json',
+      notification_webhook_body: '{"title":"{{event}}","content":"{{notification}}"}',
+    }, 'webhook body', { event: 'Test event' });
+    assert.equal(error, null);
+    assert.equal(captured.body?.title, 'Test event');
+    assert.match(String(captured.body?.content), /webhook body/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('password hashes and signed session tokens verify', async () => {
+  const hash = await hashPassword('correct horse battery staple');
+  assert.match(hash, /^pbkdf2_sha256\$50000\$/);
+  assert.equal((await verifyPassword('correct horse battery staple', hash)).valid, true);
+  assert.equal((await verifyPassword('wrong', hash)).valid, false);
+  assert.equal(constantTimeEqual('same', 'same'), true);
+  assert.equal(constantTimeEqual('same', 'diff'), false);
+  const token = await generateToken('a-secret-with-at-least-32-characters');
+  assert.equal(await verifyToken(token, 'a-secret-with-at-least-32-characters'), true);
+  assert.equal(await verifyToken(token, 'a-different-secret-with-32-characters'), false);
+});
