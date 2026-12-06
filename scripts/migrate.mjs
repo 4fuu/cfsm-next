@@ -2,12 +2,16 @@ import { existsSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  HOUR_MS,
   HISTORY_SCHEMA_SQL,
   createRollupReducer,
-  rollupInsertStatements,
-  rollupRowFromBucket,
-  sampleInsertStatements,
-  sampleRowFromSample,
+  downsample,
+  encodeChunk,
+  encodeRollupChunk,
+  rollupChunkStatements,
+  sampleChunkStatements,
+  sampleRecord,
+  utcDayStart,
 } from '../src/storage/index.ts';
 
 const PAGE_SIZE = 5_000;
@@ -220,33 +224,31 @@ function migrateHistory(source, target, options) {
 
   let historyRowsRead = 0;
   let pages = 0;
-  let samplesInserted = 0;
-  let rollupsInserted = 0;
-  let pendingSamples = [];
-  let pendingRollups = [];
-
-  const flush = () => {
-    if (pendingSamples.length === 0 && pendingRollups.length === 0) return;
-    target.exec('BEGIN IMMEDIATE');
-    try {
-      for (const statement of sampleInsertStatements(pendingSamples)) {
-        samplesInserted += Number(target.prepare(statement.sql).run(...statement.params).changes);
-      }
-      for (const statement of rollupInsertStatements(pendingRollups)) {
-        rollupsInserted += Number(target.prepare(statement.sql).run(...statement.params).changes);
-      }
-      target.exec('COMMIT');
-    } catch (error) {
-      target.exec('ROLLBACK');
-      throw error;
-    }
-    pendingSamples = [];
-    pendingRollups = [];
-  };
+  let sampleChunksInserted = 0;
+  let rollupChunksInserted = 0;
 
   for (const serverId of serverIds) {
     const minuteReducer = createRollupReducer(['1m']);
-    const fiveMinuteReducer = createRollupReducer(['5m']);
+    const minuteBuckets = [];
+    const rawHours = new Map();
+    const fiveMinuteDays = new Map();
+    const addFive = (five) => {
+      const day = utcDayStart(five.ts);
+      const buckets = fiveMinuteDays.get(day) ?? [];
+      buckets.push(five);
+      fiveMinuteDays.set(day, buckets);
+    };
+    const addMinute = (bucket) => {
+      const last = minuteBuckets[minuteBuckets.length - 1];
+      if (last && bucket.ts !== last.ts + 60_000) {
+        for (const pending of minuteBuckets) addFive(downsample([pending], 300_000)[0]);
+        minuteBuckets.length = 0;
+      }
+      minuteBuckets.push(bucket);
+      if (minuteBuckets.length === 5 && minuteBuckets[0].ts % 300_000 === 0) {
+        addFive(downsample(minuteBuckets.splice(0, 5), 300_000)[0]);
+      }
+    };
     const iterators = tables.map((table) => readHistoryTable(source, table, serverId, options.pageSize));
     const heads = iterators.map((iterator) => iterator.next());
     let lastTimestamp = -1;
@@ -274,19 +276,53 @@ function migrateHistory(source, target, options) {
         const sample = sampleFromRow(row);
         if (sample.ts === lastTimestamp) continue;
         lastTimestamp = sample.ts;
-        for (const bucket of minuteReducer.push(sample)) pendingRollups.push(rollupRowFromBucket(serverId, '1m', bucket));
-        for (const bucket of fiveMinuteReducer.push(sample)) pendingRollups.push(rollupRowFromBucket(serverId, '5m', bucket));
-        if (sample.ts >= options.now - RAW_RETENTION_MS) pendingSamples.push(sampleRowFromSample(serverId, sample));
-        if (pendingSamples.length >= 1_000 || pendingRollups.length >= 300) flush();
+        for (const bucket of minuteReducer.push(sample)) addMinute(bucket);
+        if (sample.ts >= options.now - RAW_RETENTION_MS) {
+          const hour = Math.floor(sample.ts / HOUR_MS) * HOUR_MS;
+          const samples = rawHours.get(hour) ?? [];
+          samples.push(sample);
+          rawHours.set(hour, samples);
+        }
       }
       heads[selected] = iterator.next();
     }
-    for (const bucket of minuteReducer.end()) pendingRollups.push(rollupRowFromBucket(serverId, '1m', bucket));
-    for (const bucket of fiveMinuteReducer.end()) pendingRollups.push(rollupRowFromBucket(serverId, '5m', bucket));
-    flush();
+    for (const bucket of minuteReducer.closeCurrent()) addMinute(bucket);
+    if (minuteBuckets.length) {
+      const five = downsample(minuteBuckets, 300_000)[0];
+      const day = utcDayStart(five.ts);
+      const buckets = fiveMinuteDays.get(day) ?? [];
+      buckets.push(five);
+      fiveMinuteDays.set(day, buckets);
+    }
+
+    const sampleRows = [...rawHours].map(([chunkTs, samples]) => ({
+      server_id: serverId,
+      chunk_ts: chunkTs,
+      n: samples.length,
+      data: encodeChunk('samples', samples.map(sampleRecord)),
+    }));
+    const rollupRows = [...fiveMinuteDays].map(([chunkTs, buckets]) => ({
+      server_id: serverId,
+      resolution: '5m',
+      chunk_ts: chunkTs,
+      n: buckets.length,
+      data: encodeRollupChunk(buckets),
+    }));
+    target.exec('BEGIN IMMEDIATE');
+    try {
+      for (const statement of sampleChunkStatements(sampleRows, 'ignore')) {
+        sampleChunksInserted += Number(target.prepare(statement.sql).run(...statement.params).changes);
+      }
+      for (const statement of rollupChunkStatements(rollupRows, 'ignore')) {
+        rollupChunksInserted += Number(target.prepare(statement.sql).run(...statement.params).changes);
+      }
+      target.exec('COMMIT');
+    } catch (error) {
+      target.exec('ROLLBACK');
+      throw error;
+    }
   }
-  flush();
-  return { historyRowsRead, pages, samplesInserted, rollupsInserted };
+  return { historyRowsRead, pages, sampleChunksInserted, rollupChunksInserted };
 }
 
 const options = parseArgs(process.argv.slice(2));

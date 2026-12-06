@@ -8,7 +8,8 @@ export const RESOLUTION_STEPS = {
 } as const;
 
 export type RollupResolution = keyof typeof RESOLUTION_STEPS;
-export type RollupBucket = HistoryPoint & { n: number };
+type ProbeCountKey = `ping_${ProbeKey}_n` | `loss_${ProbeKey}_n`;
+export type RollupBucket = HistoryPoint & { n: number } & Partial<Record<ProbeCountKey, number>>;
 
 export type NumericHistoryKey = Exclude<{
   [K in keyof HistoryPoint]-?: NonNullable<HistoryPoint[K]> extends number ? K : never;
@@ -42,9 +43,33 @@ interface BucketState {
   netTxDelta: number;
 }
 
+export interface BucketStateSnapshot {
+  ts: number;
+  n: number;
+  sums: Array<[NumericHistoryKey, number]>;
+  counts: Array<[NumericHistoryKey, number]>;
+  maxes: Array<[NumericHistoryKey, number]>;
+  nulls: NullableHistoryKey[];
+  lossSums: Array<[ProbeKey, number]>;
+  lossCounts: Array<[ProbeKey, number]>;
+  loadSums: [number, number, number];
+  loadCounts: [number, number, number];
+  netRxDelta: number;
+  netTxDelta: number;
+}
+
+export interface ReducerSnapshot {
+  step: number;
+  current: BucketStateSnapshot | null;
+  previous: { rx?: number; tx?: number; boot: string } | null;
+}
+
 export interface RollupReducer {
   push(sample: Sample): RollupBucket[];
+  closeCurrent(): RollupBucket[];
   end(): RollupBucket[];
+  snapshot(): ReducerSnapshot;
+  restore(snapshot: ReducerSnapshot): void;
 }
 
 function emptyState(ts: number): BucketState {
@@ -155,8 +180,13 @@ function finishState(state: BucketState): RollupBucket {
     if (!state.counts.has(key)) point[key] = null;
   }
   for (const key of PROBE_KEYS) {
-    const count = state.lossCounts.get(key);
-    if (count) point[`loss_${key}`] = (state.lossSums.get(key) ?? 0) / count;
+    const pingCount = state.counts.get(`ping_${key}`);
+    if (pingCount) point[`ping_${key}_n`] = pingCount;
+    const lossCount = state.lossCounts.get(key);
+    if (lossCount) {
+      point[`loss_${key}`] = (state.lossSums.get(key) ?? 0) / lossCount;
+      point[`loss_${key}_n`] = lossCount;
+    }
   }
   if (state.loadCounts.some((count) => count > 0)) {
     point.load_avg = state.loadSums
@@ -166,6 +196,41 @@ function finishState(state: BucketState): RollupBucket {
   point.net_rx_delta = state.netRxDelta;
   point.net_tx_delta = state.netTxDelta;
   return point;
+}
+
+function snapshotState(state: BucketState | null): BucketStateSnapshot | null {
+  if (!state) return null;
+  return {
+    ts: state.ts,
+    n: state.n,
+    sums: [...state.sums],
+    counts: [...state.counts],
+    maxes: [...state.maxes],
+    nulls: [...state.nulls],
+    lossSums: [...state.lossSums],
+    lossCounts: [...state.lossCounts],
+    loadSums: [...state.loadSums],
+    loadCounts: [...state.loadCounts],
+    netRxDelta: state.netRxDelta,
+    netTxDelta: state.netTxDelta,
+  };
+}
+
+function restoreState(snapshot: BucketStateSnapshot): BucketState {
+  return {
+    ts: snapshot.ts,
+    n: snapshot.n,
+    sums: new Map(snapshot.sums),
+    counts: new Map(snapshot.counts),
+    maxes: new Map(snapshot.maxes),
+    nulls: new Set(snapshot.nulls),
+    lossSums: new Map(snapshot.lossSums),
+    lossCounts: new Map(snapshot.lossCounts),
+    loadSums: [...snapshot.loadSums],
+    loadCounts: [...snapshot.loadCounts],
+    netRxDelta: snapshot.netRxDelta,
+    netTxDelta: snapshot.netTxDelta,
+  };
 }
 
 export function createRollupReducer(resolutions: readonly RollupResolution[]): RollupReducer {
@@ -206,14 +271,30 @@ export function createRollupReducer(resolutions: readonly RollupResolution[]): R
       }
       return closed;
     },
-    end() {
+    closeCurrent() {
       const closed: RollupBucket[] = [];
       for (const entry of steps) {
         const bucket = close(entry);
         if (bucket) closed.push(bucket);
       }
+      return closed;
+    },
+    end() {
+      const closed = this.closeCurrent();
       previous = null;
       return closed;
+    },
+    snapshot() {
+      return {
+        step: steps[0]?.step ?? 0,
+        current: snapshotState(steps[0]?.state ?? null),
+        previous: previous ? { ...previous } : null,
+      };
+    },
+    restore(snapshot) {
+      if (steps.length !== 1 || snapshot.step !== steps[0]?.step) throw new TypeError('reducer snapshot does not match its resolution');
+      steps[0]!.state = snapshot.current ? restoreState(snapshot.current) : null;
+      previous = snapshot.previous ? { ...snapshot.previous } : null;
     },
   };
 }
@@ -261,6 +342,8 @@ interface AggregateState {
   last: Map<NumericHistoryKey, number>;
   nulls: Set<NullableHistoryKey>;
   losses: Map<NumericHistoryKey, { sum: number; weight: number }>;
+  pingCounts: Map<ProbeKey, number>;
+  lossCounts: Map<ProbeKey, number>;
   loadSums: [number, number, number];
   loadWeight: number;
 }
@@ -275,12 +358,14 @@ function emptyAggregate(ts: number): AggregateState {
     last: new Map(),
     nulls: new Set(),
     losses: new Map(),
+    pingCounts: new Map(),
+    lossCounts: new Map(),
     loadSums: [0, 0, 0],
     loadWeight: 0,
   };
 }
 
-export function downsample(points: readonly HistoryPoint[], step: number): HistoryPoint[] {
+export function downsample(points: readonly HistoryPoint[], step: number): RollupBucket[] {
   if (!Number.isSafeInteger(step) || step <= 0) throw new TypeError('step must be a positive integer');
   const groups = new Map<number, AggregateState>();
   const ordered = points.map((point, index) => ({ point, index }))
@@ -297,9 +382,16 @@ export function downsample(points: readonly HistoryPoint[], step: number): Histo
       groups.set(bucketTs, state);
     }
     state.n += weight;
+    const bucket = point as RollupBucket;
+    for (const probe of PROBE_KEYS) {
+      const pingCount = bucket[`ping_${probe}_n`];
+      if (pingCount !== undefined) state.pingCounts.set(probe, (state.pingCounts.get(probe) ?? 0) + pingCount);
+      const lossCount = bucket[`loss_${probe}_n`];
+      if (lossCount !== undefined) state.lossCounts.set(probe, (state.lossCounts.get(probe) ?? 0) + lossCount);
+    }
 
     for (const key of Object.keys(point) as Array<keyof HistoryPoint>) {
-      if (key === 'ts' || key === 'load_avg') continue;
+      if (key === 'ts' || key === 'load_avg' || key.endsWith('_n')) continue;
       const value = point[key];
       if (typeof value !== 'number' && value !== null) continue;
       if (value === null) {
@@ -319,12 +411,14 @@ export function downsample(points: readonly HistoryPoint[], step: number): Histo
         state.last.set(key, value);
       } else if (isLossKey(key)) {
         const loss = state.losses.get(key) ?? { sum: 0, weight: 0 };
-        loss.sum += Math.max(0, Math.min(100, value)) * weight;
-        loss.weight += weight;
+        const lossWeight = bucket[`loss_${key.slice(5) as ProbeKey}_n`] ?? weight;
+        loss.sum += Math.max(0, Math.min(100, value)) * lossWeight;
+        loss.weight += lossWeight;
         state.losses.set(key, loss);
       } else {
-        state.sums.set(key, (state.sums.get(key) ?? 0) + value * weight);
-        state.counts.set(key, (state.counts.get(key) ?? 0) + weight);
+        const averageWeight = isProbeKey(key) ? bucket[`ping_${key.slice(5) as ProbeKey}_n`] ?? weight : weight;
+        state.sums.set(key, (state.sums.get(key) ?? 0) + value * averageWeight);
+        state.counts.set(key, (state.counts.get(key) ?? 0) + averageWeight);
       }
     }
 
@@ -336,7 +430,7 @@ export function downsample(points: readonly HistoryPoint[], step: number): Histo
   }
 
   return [...groups.values()].sort((a, b) => a.ts - b.ts).map((state) => {
-    const point: HistoryPoint = { ts: state.ts, n: state.n };
+    const point: RollupBucket = { ts: state.ts, n: state.n };
     for (const [key, sum] of state.sums) point[key] = sum / state.counts.get(key)!;
     for (const [key, max] of state.maxes) point[key] = max;
     for (const [key, value] of state.last) point[key] = value;
@@ -344,6 +438,12 @@ export function downsample(points: readonly HistoryPoint[], step: number): Histo
       if (!state.counts.has(key) && !state.maxes.has(key) && !state.last.has(key)) point[key] = null;
     }
     for (const [key, loss] of state.losses) point[key] = loss.sum / loss.weight;
+    for (const probe of PROBE_KEYS) {
+      const pingCount = state.pingCounts.get(probe);
+      const lossCount = state.lossCounts.get(probe);
+      if (pingCount) point[`ping_${probe}_n`] = pingCount;
+      if (lossCount) point[`loss_${probe}_n`] = lossCount;
+    }
     if (state.loadWeight > 0) {
       point.load_avg = state.loadSums.map((sum) => (sum / state.loadWeight).toFixed(2)).join(' ');
     }

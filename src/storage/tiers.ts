@@ -5,8 +5,8 @@ import { RESOLUTION_STEPS } from './rollup.ts';
 export const RAW_STEP_MS = 10_000;
 export const HISTORY_POINT_CAPS: Record<HistoryResolution, number> = {
   raw: 600,
-  '1m': 8_640,
-  '5m': 1_200,
+  '1m': 1_440,
+  '5m': 1_440,
   '1h': 1_200,
 };
 
@@ -44,8 +44,8 @@ const TIER_STEPS: Record<HistoryResolution, number> = {
 };
 
 const FALLBACKS: Record<HistoryResolution, readonly HistoryResolution[]> = {
-  raw: ['raw', '1m', '5m', '1h'],
-  '1m': ['1m', '5m', '1h'],
+  raw: ['raw', '5m', '1h'],
+  '1m': ['5m', '1h'],
   '5m': ['5m', '1h'],
   '1h': ['1h'],
 };
@@ -58,7 +58,6 @@ const NICE_STEPS = [
 
 function preferredTier(hours: number): HistoryResolution {
   if (hours <= 48) return 'raw';
-  if (hours <= 720) return '1m';
   if (hours <= 8_760) return '5m';
   return '1h';
 }
@@ -66,7 +65,6 @@ function preferredTier(hours: number): HistoryResolution {
 export function chooseBucketStep(resolution: HistoryResolution, hours: number): number {
   let candidate: number = TIER_STEPS[resolution];
   if (resolution === 'raw' && hours > 1) candidate = 300_000;
-  if (resolution === '1m' && hours > 24) candidate = 300_000;
   const minimum = candidate;
   for (const step of NICE_STEPS) {
     if (step < minimum) continue;
@@ -158,7 +156,8 @@ export function planHistory(options: {
     }, undefined) ?? preferred;
   const sourceStep = segments.reduce((max, segment) => Math.max(max, segment.step), 0);
   const step = Math.max(chooseBucketStep(resolution, hours), sourceStep);
-  return { id, hours, from, to, resolution, step, pointCap: HISTORY_POINT_CAPS[resolution], segments, gaps };
+  const pointCap = resolution === '5m' && hours <= 720 ? 1_440 : HISTORY_POINT_CAPS[resolution];
+  return { id, hours, from, to, resolution, step, pointCap, segments, gaps };
 }
 
 export function stitchTierPoints(

@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { decodeChunk, sampleFromRecord } from '../src/storage/codec.ts';
 
 const OLD_COLUMNS = [
   'id INTEGER PRIMARY KEY', 'server_id TEXT NOT NULL', 'timestamp INTEGER DEFAULT 0',
@@ -60,24 +61,25 @@ test('migration is local, pages old history, seeds timestamps, and is idempotent
     assert.equal(first.mode, 'same-local-file');
     assert.equal(first.pageSize, 5_000);
     assert.equal(first.historyRowsRead, 5);
-    assert.equal(first.samplesInserted, 1);
-    assert.equal(first.rollupsInserted, 10);
+    assert.equal(first.sampleChunksInserted, 1);
+    assert.equal(first.rollupChunksInserted, 5);
     assert.equal(first.serversUpdated, 1);
 
     const second = runMigration(path, now);
-    assert.equal(second.samplesInserted, 0);
-    assert.equal(second.rollupsInserted, 0);
+    assert.equal(second.sampleChunksInserted, 0);
+    assert.equal(second.rollupChunksInserted, 0);
     assert.equal(second.serversUpdated, 0);
 
     const db = new DatabaseSync(path, { readOnly: true });
-    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM samples').get() as { n: number }).n, 1);
-    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM rollups').get() as { n: number }).n, 10);
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM sample_chunks').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM rollup_chunks').get() as { n: number }).n, 5);
     assert.equal((db.prepare('SELECT COUNT(*) AS n FROM metrics_history').get() as { n: number }).n, 3);
     assert.equal((db.prepare('SELECT COUNT(*) AS n FROM metrics_history_old').get() as { n: number }).n, 2);
     const server = db.prepare("SELECT last_sample_ts, last_seen_ts FROM servers WHERE id = 'server-a'").get() as { last_sample_ts: number; last_seen_ts: number };
     assert.deepEqual({ ...server }, { last_sample_ts: now - 3_600_000, last_seen_ts: now - 3_600_000 });
-    const disabled = db.prepare('SELECT ping_bd FROM samples').get() as { ping_bd: string };
-    assert.equal(disabled.ping_bd, 'false');
+    const chunk = db.prepare('SELECT data FROM sample_chunks').get() as { data: Uint8Array };
+    const imported = sampleFromRecord(decodeChunk('samples', chunk.data)[0]!);
+    assert.equal(imported.metrics.ping_bd, false);
     db.close();
   } finally {
     rmSync(directory, { recursive: true, force: true });

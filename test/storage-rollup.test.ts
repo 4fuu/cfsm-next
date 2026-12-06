@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { PROBE_KEYS } from '../src/shared/types.ts';
 import type { HistoryPoint, Metrics, Sample } from '../src/shared/types.ts';
 import { RESOLUTION_STEPS, downsample, rollup } from '../src/storage/rollup.ts';
-import type { RollupResolution } from '../src/storage/rollup.ts';
+import type { RollupBucket, RollupResolution } from '../src/storage/rollup.ts';
 
 function randomSource(seed: number): () => number {
   let state = seed >>> 0;
@@ -111,7 +111,7 @@ function compare(actual: HistoryPoint[], expected: HistoryPoint[]): void {
     assert.equal(a.n, b.n);
     const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
     for (const key of keys) {
-      if (key === 'ts' || key === 'n') continue;
+      if (key === 'ts' || key === 'n' || key.endsWith('_n')) continue;
       const left = a[key as keyof HistoryPoint];
       const right = b[key as keyof HistoryPoint];
       if (typeof left === 'number' && typeof right === 'number') {
@@ -199,4 +199,16 @@ test('downsampling aggregates buckets and retains spikes', () => {
   assert.equal(point?.net_in_speed, 40);
   assert.equal(point?.net_in_speed_max, 90);
   assert.equal(point?.n, 3);
+});
+
+test('rollup downsampling weights probes by configured samples', () => {
+  const buckets: RollupBucket[] = [
+    { ts: 0, n: 2, ping_ct: 10, ping_ct_n: 1, loss_ct: 50, loss_ct_n: 2 },
+    { ts: 60_000, n: 3, ping_ct: 30, ping_ct_n: 3, loss_ct: 0, loss_ct_n: 3 },
+  ];
+  const [point] = downsample(buckets, 300_000);
+  assert.equal(point?.ping_ct, 25);
+  assert.equal(point?.loss_ct, 20);
+  assert.equal(point?.ping_ct_n, 4);
+  assert.equal(point?.loss_ct_n, 5);
 });

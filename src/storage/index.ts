@@ -1,15 +1,19 @@
 export {
-  CHUNK_FIELDS,
   CHUNK_VERSION,
   DAY_MS,
   HOUR_MS,
   chunkKey,
   decodeChunk,
+  decodeRollupChunk,
   describeChunk,
   encodeChunk,
+  encodeRollupChunk,
+  monthKey,
+  sampleFromRecord,
+  sampleRecord,
   utcDayStart,
 } from './codec.ts';
-export type { HistoryPlan, HistoryLoader, Span, TierAvailability, TierSegment } from './tiers.ts';
+export type { ChunkKind, ChunkRecord, ChunkValue } from './codec.ts';
 export {
   HISTORY_POINT_CAPS,
   RAW_STEP_MS,
@@ -20,31 +24,33 @@ export {
   queryHistory,
   stitchTierPoints,
 } from './tiers.ts';
+export type { HistoryLoader, HistoryPlan, Span, TierAvailability, TierSegment } from './tiers.ts';
 export {
   RESOLUTION_STEPS,
   createRollupReducer,
   downsample,
   rollup,
 } from './rollup.ts';
-export type { NumericHistoryKey, RollupBucket, RollupReducer, RollupResolution } from './rollup.ts';
-export { RETENTION, planHourlyWrites, planRetention } from './retention.ts';
-export type { R2ObjectRef, R2Write, RetentionPlan } from './retention.ts';
+export type { BucketStateSnapshot, NumericHistoryKey, ReducerSnapshot, RollupBucket, RollupReducer, RollupResolution } from './rollup.ts';
+export { RETENTION, planRetention } from './retention.ts';
+export type { R2ObjectRef, RetentionPlan } from './retention.ts';
 export {
   D1_MAX_BOUND_PARAMETERS,
   D1_MAX_QUERIES_PER_INVOCATION,
   HISTORY_SCHEMA_SQL,
   HISTORY_SCHEMA_STATEMENTS,
-  ROLLUP_COLUMNS,
-  SAMPLE_COLUMNS,
+  checkpointStatements,
   createHistorySchema,
-  historyPointFromRollupRow,
-  historyPointFromSampleRow,
-  insertSamples,
-  rollupInsertStatements,
-  rollupRowFromBucket,
-  rollupUpsertStatements,
-  sampleInsertStatements,
-  sampleRowFromSample,
-  upsertRollups,
+  historyStateStatements,
+  readCheckpoint,
+  readHistoryState,
+  rollupChunkStatements,
+  sampleChunkStatements,
+  writeCheckpoints,
+  writeHistoryState,
+  writeRollupChunks,
+  writeSampleChunks,
 } from './d1.ts';
-export type { RollupRow, SampleRow, SqlStatement, SqlValue } from './d1.ts';
+export type { CheckpointRow, ChunkResolution, D1Value, HistoryStateRow, RollupChunkRow, SampleChunkRow, SqlStatement } from './d1.ts';
+export { HistoryWriter } from './writer.ts';
+export type { HistoryWriterEnv, TickReport } from './writer.ts';

@@ -32,7 +32,7 @@ const load: HistoryLoader = async (segment) => sourcePoints(segment);
 test('every selectable and legacy range chooses a tier and honours its point cap', async () => {
   const expected: Record<number, string> = {
     0.167: 'raw', 0.5: 'raw', 1: 'raw', 6: 'raw', 12: 'raw', 24: 'raw', 48: 'raw',
-    96: '1m', 168: '1m', 720: '1m', 2160: '5m', 8760: '5m', 43800: '1h',
+    96: '5m', 168: '5m', 720: '5m', 2160: '5m', 8760: '5m', 43800: '1h',
   };
   for (const range of HISTORY_RANGES) {
     const plan = planHistory({ id: 'server', hours: range.hours, now: NOW, availability: FULL_AVAILABILITY });
@@ -45,27 +45,27 @@ test('every selectable and legacy range chooses a tier and honours its point cap
   }
 });
 
-test('a range spanning raw and minute coverage stitches by timestamp', async () => {
+test('a range spanning raw and five-minute coverage stitches by timestamp', async () => {
   const hours = 6;
   const availability: TierAvailability = {
     raw: [{ from: NOW - 2 * 3_600_000, to: NOW }],
-    '1m': [{ from: NOW - hours * 3_600_000, to: NOW }],
+    '5m': [{ from: NOW - hours * 3_600_000, to: NOW }],
   };
   const plan = planHistory({ id: 'server', hours, now: NOW, availability });
-  assert.deepEqual(plan.segments.map((segment) => segment.resolution), ['1m', 'raw']);
+  assert.deepEqual(plan.segments.map((segment) => segment.resolution), ['5m', 'raw']);
   const response = await queryHistory(plan, load);
   assert.equal(response.resolution, 'raw');
   assert.equal(response.step, 300_000);
   assert.deepEqual(response.gaps, []);
   assert.equal(new Set(response.points.map((point) => point.ts)).size, response.points.length);
-  assert.equal(response.points.reduce((sum, point) => sum + (point.n ?? 0), 0), 360);
+  assert.equal(response.points.reduce((sum, point) => sum + (point.n ?? 0), 0), 168);
 });
 
 test('a hole in coverage is returned as a gap', async () => {
   const hours = 6;
   const from = NOW - hours * 3_600_000;
   const availability: TierAvailability = {
-    '1m': [
+    '5m': [
       { from, to: from + 2 * 3_600_000 },
       { from: from + 4 * 3_600_000, to: NOW },
     ],
