@@ -13,13 +13,14 @@
     "dev": "wrangler dev",
     "dev:smoke": "wrangler dev -c wrangler.smoke.toml --port 8799 --ip 127.0.0.1 --local",
     "deploy": "node scripts/build.mjs && wrangler deploy",
-    "test": "node --test test/",
+    "test": "node --test test/ && vitest run --config src/render/vitest.config.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p src/render/tsconfig.json",
     "bench:ingest": "node scripts/bench/ingest.mjs",
     "bench:page": "node scripts/bench/page.mjs",
     "bench:storage": "node scripts/bench/storage.mjs",
     "bench:hub": "node scripts/bench/hub.mjs",
-    "bench:budget": "node scripts/bench/budget.mjs"
+    "bench:budget": "node scripts/bench/budget.mjs",
+    "test:port": "vitest run --config src/render/vitest.config.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261203.1",
@@ -28,6 +29,7 @@
     "@vitejs/plugin-react": "^6.3.1",
     "clsx": "^2.1.1",
     "esbuild": "^0.28.2",
+    "jsdom": "^31.0.1",
     "lucide-react": "^1.88.0",
     "miniflare": "^4.20260730.0",
     "preact": "^11.3.0",

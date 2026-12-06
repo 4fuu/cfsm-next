@@ -86,8 +86,9 @@ export const FIXTURE_SITE_CONFIG: SiteConfig = {
 
 /** The same fleet with one server offline, to exercise the offline state. */
 export function withOffline(id: string, offlineForMs = 37 * 60_000): LiveServer[] {
+  const seen = Date.now() - offlineForMs;
   return FIXTURE_SERVERS.map((s) => (s.id === id
-    ? { ...s, is_online: false, last_seen_ts: Date.now() - offlineForMs, latency_window: [] }
+    ? { ...s, is_online: false, last_seen_ts: seen, last_updated: seen, timestamp: seen, latency_window: [] }
     : s));
 }
 
