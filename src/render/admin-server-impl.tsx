@@ -7,5 +7,6 @@ import { renderAdminDocument } from './document.tsx'
 export async function renderAdminPage(state: Record<string, unknown>, css: string): Promise<string> {
   const page = state as unknown as AdminPageState
   const html = await renderToStringAsync(<AdminApp state={page} />)
-  return renderAdminDocument({ html, state, css, title: `${page.siteTitle} · Admin` })
+  const clientState = { ...page, apiSecret: undefined }
+  return renderAdminDocument({ html, state: clientState, css, title: `${page.siteTitle} · Admin` })
 }

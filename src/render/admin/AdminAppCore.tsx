@@ -334,7 +334,7 @@ export function AdminAppCore({ state, forms, loadLocale }: { state: AdminPageSta
     panel = (
       <Panel title={t(page.lang, 'servers')} description={`${t(page.lang, 'online')} ${servers.filter(server => server.is_online).length} / ${servers.length}`} actions={<Button variant="primary" onClick={addServer}>{t(page.lang, 'addServer')}</Button>}>
         <ServerList lang={page.lang} servers={servers} now={page.now} selectedIds={page.selectedIds ?? []} pending={page.pending ?? null} onToggle={toggleServer} onToggleAll={toggleAll} onAdd={addServer} onEdit={editServer} onDelete={requestDelete} onBatchDelete={() => requestDelete(page.selectedIds ?? [])} onMove={moveServer} onSaveOrder={saveOrder} onRefresh={() => { void run('list', { action: 'list' }, result => setPage(current => ({ ...current, servers: result.servers ?? [], selectedIds: (current.selectedIds ?? []).filter(id => (result.servers ?? []).some(server => server.id === id)) }))) }} />
-        {servers[0] && page.apiSecret && <InstallCommand lang={page.lang} host={page.host} secret={page.apiSecret} server={servers[0]} />}
+        {servers[0] && <InstallCommand lang={page.lang} host={page.host} secret={page.apiSecret} server={servers[0]} />}
       </Panel>
     )
   }

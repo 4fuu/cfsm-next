@@ -43,6 +43,9 @@ describe('admin server rendering', () => {
     expect(html).toContain('Hong Kong 01')
     expect(html).toContain('Singapore 02')
     expect(html).toContain("-url='https://status.example.com/update'")
+    expect(html).toContain("-secret='••••••••'")
+    expect(html).not.toContain('demo-secret')
+    expect(html).toContain('Reveal secret')
     expect(html).toContain('Online')
     expect(html).toContain('Offline')
   })
@@ -62,6 +65,8 @@ describe('admin server rendering', () => {
     expect(edit).toContain('Edit server · Hong Kong 01')
     expect(edit).toContain('value="Hong Kong 01"')
     expect(edit).toContain("-url='https://status.example.com/update'")
+    expect(edit).toContain("-secret='••••••••'")
+    expect(edit).not.toContain('demo-secret')
   })
 
   it('renders a field validation error beside its input', () => {

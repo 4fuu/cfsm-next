@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { FIXTURE_SERVERS } from '../../../test/fixtures.ts'
 import { buildAdminPageState } from '../admin-state-impl.ts'
 import { renderAdminPage } from '../admin-server-impl.tsx'
 
@@ -32,10 +33,10 @@ describe('admin server rendering', () => {
     expect(html).not.toContain('apiSecret')
   })
 
-  it('includes the API secret only in authenticated HTML', async () => {
+  it('masks the API secret in authenticated HTML and hydration state', async () => {
     const state = buildAdminPageState({
       settings,
-      servers: [],
+      servers: [FIXTURE_SERVERS[0]!],
       authenticated: true,
       expired: false,
       lang: 'en',
@@ -45,7 +46,9 @@ describe('admin server rendering', () => {
       version: 'test',
     })
     const html = await renderAdminPage(state, '')
-    expect(html).toContain('authenticated-only-secret')
+    expect(html).not.toContain('authenticated-only-secret')
+    expect(html).toContain("-secret='••••••••'")
+    expect(html).toContain('Reveal secret')
     expect(html).toContain('/assets/admin.js')
   })
 })

@@ -5,6 +5,7 @@ import { ServerIcon } from '../glyphscape/components/icons.tsx'
 import type { LiveServer } from '../../shared/types.ts'
 import { t } from './i18n.ts'
 import type { Lang } from './types.ts'
+import { adminRequest } from './api.ts'
 import { Button } from './ui.tsx'
 
 const RATE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
@@ -37,9 +38,33 @@ export function installCommand(host: string, secret: string, id: string): string
   return `curl -fsSL https://raw.githubusercontent.com/4fuu/cfsm-next/main/agent/install.sh | sh -s -- install -id=${quote(id)} -secret=${quote(secret)} -url=${quote(`https://${host}/update`)}`
 }
 
-export function InstallCommand({ lang, host, secret, server }: { lang: Lang; host: string; secret: string; server: LiveServer }) {
+const MASKED_SECRET = '••••••••'
+
+export function InstallCommand({ lang, host, secret, server }: { lang: Lang; host: string; secret?: string; server: LiveServer }) {
   const [copied, setCopied] = useState(false)
-  const command = installCommand(host, secret, server.id)
+  const [revealed, setRevealed] = useState(false)
+  const [resolvedSecret, setResolvedSecret] = useState(secret ?? '')
+  const [loading, setLoading] = useState(false)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => { if (secret) setResolvedSecret(secret) }, [secret])
+  const command = installCommand(host, revealed ? resolvedSecret : MASKED_SECRET, server.id)
+  const toggleSecret = async () => {
+    if (revealed) { setRevealed(false); return }
+    setFailed(false)
+    if (!resolvedSecret) {
+      setLoading(true)
+      try {
+        const settings = await adminRequest({ action: 'get_settings' })
+        setResolvedSecret(settings.api_secret ?? '')
+      } catch {
+        setFailed(true)
+        setLoading(false)
+        return
+      }
+      setLoading(false)
+    }
+    setRevealed(true)
+  }
   useEffect(() => {
     if (!copied) return
     const timer = setTimeout(() => setCopied(false), 1600)
@@ -52,9 +77,11 @@ export function InstallCommand({ lang, host, secret, server }: { lang: Lang; hos
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{t(lang, 'installHelp')}</p>
       </div>
       <pre className="min-w-0 overflow-x-auto rounded-lg border bg-secondary/40 p-3 font-mono text-xs break-words whitespace-pre-wrap"><code>{command}</code></pre>
-      <div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="quiet" disabled={loading} onClick={() => { void toggleSecret() }}>{t(lang, loading ? 'loading' : revealed ? 'hideSecret' : 'revealSecret')}</Button>
         <Button variant="secondary" onClick={() => { void navigator.clipboard?.writeText(command); setCopied(true) }}>{t(lang, copied ? 'copied' : 'copy')}</Button>
       </div>
+      {failed && <p role="alert" className="text-xs text-hot">{t(lang, 'revealFailed')}</p>}
     </Card>
   )
 }
