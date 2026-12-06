@@ -42,6 +42,7 @@ function parseArgs(argv, requireUrl = true) {
 }
 
 function runAgent(session, args, input) {
+  if (process.env.CFSM_BENCH_DEBUG) console.error(`[page] ${args.join(' ')}`);
   const result = spawnSync('agent-browser', ['--session', session, '--json', ...args], {
     input,
     encoding: 'utf8',
@@ -94,12 +95,12 @@ export async function measurePage(rawOptions) {
     runAgent(session, ['--init-script', initPath, 'open']);
     runAgent(session, ['set', 'viewport', String(options.viewport.width), String(options.viewport.height), String(options.viewport.deviceScaleFactor)]);
     runAgent(session, ['open', options.url]);
-    await evalJson(session, `new Promise((resolve) => {
+    const hydrationMs = await evalJson(session, `new Promise((resolve) => {
       const deadline = performance.now() + ${options.timeoutMs};
       const poll = () => {
         const state = window.__CFSM_BENCH_STATE__;
-        if (state && state.firstDataPaintMs !== null) resolve(true);
-        else if (performance.now() >= deadline) resolve(false);
+        if (state && state.firstDataPaintMs !== null && document.documentElement.dataset.cfsmHydrated === 'true') resolve(performance.now());
+        else if (performance.now() >= deadline) resolve(null);
         else setTimeout(poll, 20);
       };
       poll();
@@ -168,6 +169,7 @@ export async function measurePage(rawOptions) {
       return path.startsWith('/api/');
     }).length + 1;
     const longTaskDurations = (observed.state.longTasks || []).map((duration) => round(duration));
+    const longTaskEntries = (observed.state.longTaskEntries || []).map((entry) => ({ start_ms: round(entry.start_ms, 3), duration_ms: round(entry.duration_ms, 3) }));
     const report = {
       schema: 1,
       measured_at: new Date().toISOString(),
@@ -193,15 +195,18 @@ export async function measurePage(rawOptions) {
       first_contentful_paint_ms: round(observed.state.firstContentfulPaintMs),
       largest_contentful_paint_ms: round(observed.state.largestContentfulPaintMs),
       cumulative_layout_shift: round(observed.state.cumulativeLayoutShift, 4),
+      layout_shift_entries: (observed.state.layoutShiftEntries || []).map((entry) => ({ start_ms: round(entry.start_ms, 3), value: round(entry.value, 6), source_count: entry.source_count, sources: entry.sources })),
       long_tasks: {
         count: longTaskDurations.length,
         total_ms: round(longTaskDurations.reduce((total, value) => total + value, 0)),
         max_ms: longTaskDurations.length ? Math.max(...longTaskDurations) : null,
         durations_ms: longTaskDurations,
+        entries: longTaskEntries,
       },
       first_server_name: observed.state.firstServerName,
       first_server_name_ms: round(observed.state.firstServerNameMs),
       first_data_paint_ms: round(firstDataPaintMs),
+      hydration_ms: round(hydrationMs),
       navigation: observed.navigation,
       font_files: fontResources.length,
       font_compressed_bytes: bytesByType.font,
@@ -225,6 +230,7 @@ export async function measurePage(rawOptions) {
       ['First server name', report.first_server_name ?? 'not measured'],
       ['Time to first server name', formatMs(report.first_server_name_ms)],
       ['Time to first data paint', formatMs(report.first_data_paint_ms)],
+      ['Hydration complete', formatMs(report.hydration_ms)],
       ['Fonts', `${report.font_files} files, ${formatBytes(report.font_compressed_bytes)}`],
     ];
     console.error(renderTable(['Metric', 'Value'], rows));

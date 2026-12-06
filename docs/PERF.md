@@ -4,7 +4,7 @@ This document defines the reproducible measurements for `cfsm-next`. The before 
 
 ## Environment
 
-Measured on 2026-12-06 in the Amp orb with Node 26.13.1, `agent-browser` 0.38.1, and headless Chromium 158.0.0.0. Page runs use a fresh `agent-browser` session with no restored cookies or storage, a 1440×900 viewport at DPR 2, and a 1,000 ms settle period after the first data paint or timeout. The viewport is set before navigation. CI pins Node 26 because the repository's existing `node --test test/` command works there; Node 22 can run the typecheck but rejects that directory-style test invocation.
+Measured on 2026-12-06 in the Amp orb with Node 26.13.1, `agent-browser` 0.38.1, and headless Chromium 158.0.0.0. Page runs use a fresh `agent-browser` session with no restored cookies or storage, a 1440×900 viewport at DPR 2, and a 1,000 ms settle period after hydration completes or timeout. Waiting for hydration prevents a slow module load from being measured as a page with no JavaScript. The viewport is set before navigation. CI pins Node 26 because the repository's existing `node --test test/` command works there; Node 22 can run the typecheck but rejects that directory-style test invocation.
 
 The page harness requires `agent-browser` on `PATH`. It does not add an npm browser dependency. The other benches use Node's built-in `fetch` and `WebSocket` implementations.
 
@@ -57,7 +57,7 @@ node scripts/bench/budget.mjs --browser --url http://127.0.0.1:8788/ --require-a
 node scripts/bench/budget.mjs --input measurements.json --require-all
 ```
 
-The default command is browser-free and is the command used by CI. It runs `npm run build` when a build script exists and `dist/` is absent, then gzip-compresses every file in `dist/` at level 9. This deliberately counts all built assets, including lazy chunks, so an unreferenced chunk cannot bypass the gate. It checks transfer, JS, CSS, font count, and font bytes. If fixture server data is present in the HTML outside script tags, it also checks the one-request SSR rule. CLS and long tasks require `--browser` and are skipped in the default mode.
+The default command is browser-free and is the command used by CI. It runs `npm run build` when a build script exists and `dist/` is absent, then gzip-compresses the dashboard references in `dist/assets/manifest.json` at level 9. The build classifies unknown dynamic imports as dashboard startup work unless they are explicitly deferred or interaction-only, so a new eager chunk cannot silently bypass the gate. Decorative globe and scene assets start after the first-load window and are reported separately as deferred; detail, settings, table, alternate ping layouts, locale, and alternate scene engines remain on-demand. It checks transfer, JS, CSS, font count, and font bytes. If fixture server data is present in the HTML outside script tags, it also checks the one-request SSR rule. CLS and long tasks require `--browser` and are skipped in the default mode.
 
 `--browser` runs `page.mjs` against the supplied local URL and applies the same section 8 limits. `--require-all` turns missing measurements into failures. To enforce history caps together with page measurements, supply an input shaped as `{"page": <page-report>, "history": [{"hours": 1, "points": 600}]}`. The gate reads the history limits from `docs/HISTORY.md` and uses the narrowest documented range that covers the requested hours.
 
@@ -78,6 +78,7 @@ The default command is browser-free and is the command used by CI. It runs `npm 
 | Long tasks | `longtask` entries of at least 50 ms observed through the settle window. |
 | Time to first server name | `MutationObserver` time when a configured fixture name becomes visible text. |
 | Time to first data paint | The next animation frame after that mutation. |
+| Hydration complete | When the client sets `data-cfsm-hydrated` after `hydrate()` returns. |
 | Ingest percentiles | Nearest-rank percentiles over sequential completed HTTP requests, excluding one warm-up. |
 | DO requests / report | Local debug-counter delta divided by attempted reports. |
 | D1 statements / report | Local debug-counter delta divided by attempted reports. |
