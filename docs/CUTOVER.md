@@ -1,0 +1,66 @@
+# Cutover plan — cfsm-next
+
+Authorized by the user on 2026-12-06: deploy to a new Worker and a new D1 database,
+import the old data, verify, then point `status.4fwu.com` at the new Worker. The user
+said to go ahead and make the change directly.
+
+## What must not be touched until the final step
+
+- The live Worker `cf-server-monitor-4fu`
+- The live D1 database `cf-server-monitor-4fu-db` (`9c2aa4cf-60a0-4db6-a162-12c58752b78f`)
+- The custom domain `status.4fwu.com`, until the verification checklist passes
+- The agents on the six servers, unless the user approves a reinstall
+
+## Steps
+
+1. **Create resources.** A new D1 database `cfsm-next-db` and an R2 bucket
+   `cfsm-next-history` in the same account. A new Worker `cfsm-next`.
+2. **Set secrets.** `API_SECRET` on the new Worker, equal to the value the installed
+   agents already use, so no agent change is needed. The value lives in the Amp secret
+   `CFSM_API_SECRET` (project `4fu/cfsm-next` and personal scope).
+3. **Deploy** the merged `main` to the new Worker with its `workers.dev` URL. No custom
+   domain yet.
+4. **Import** the old data with `scripts/migrate.mjs`, reading the old database and
+   writing only to the new one. Idempotent, so a retry is safe.
+5. **Verify on `workers.dev`** (the checklist below).
+6. **Cut over the domain.** Add `status.4fwu.com` as a custom domain on the new Worker.
+   Cloudflare moves the route; the old Worker keeps its own `workers.dev` URL as a
+   rollback path. The agents already post to `https://status.4fwu.com/update`, so they
+   follow the domain without a restart.
+7. **Watch** for one hour: agents reporting, browser WebSocket connected, no 401s in the
+   logs, notifications still arriving.
+8. **After 48 hours**, with the user's confirmation, delete the old Worker and old
+   database. The old `metrics_history` tables are dropped only at this point.
+
+## Verification checklist before step 6
+
+- [ ] All 6 servers appear on the new site with live values updating.
+- [ ] `POST /update` from an installed agent returns 204 (config unchanged).
+- [ ] `/api/servers` on the new Worker matches the old shape; the iOS widget script
+      still parses it.
+- [ ] The detail page shows history at 1 h, 24 h, 30 d, and 1 y, with the tier labelled.
+- [ ] The notification webhook still receives `{title, content}`; a test notification
+      reaches the `cfsm-notifier` plugin.
+- [ ] Private-site login and the admin console work.
+- [ ] Page load meets the budget in `docs/DESIGN.md` section 8.
+
+## Rollback
+
+Before step 6: nothing to roll back; the live site is untouched.
+After step 6: remove the custom domain from the new Worker and re-add it to the old one.
+The old database has received no writes from the new system, so it is intact. Any reports
+the new Worker accepted during the window are lost on rollback; they are at most a few
+minutes of samples.
+
+## Known damage from the baseline measurement
+
+On 2026-12-06 the ingest benchmark was run against the live worker using a real server
+id (`us-la-2`, `6c7b5747-4912-42dd-9a78-f88e623ff00e`) and a fabricated payload. Effects:
+
+- The server's live record showed the synthetic values for 27 seconds, until the real
+  agent reported again. It now shows real values.
+- Two synthetic rows are in `us-la-2`'s raw history in the old database. They age out of
+  the 30-minute window on their own and are carried into the import as two odd points.
+
+The benchmark script must not be pointed at a real server id again; use a throwaway
+server in a local `wrangler dev` instance.
