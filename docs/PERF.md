@@ -24,10 +24,11 @@ For a local Worker, build first when the branch provides `scripts/build.mjs`, th
 ### Ingest
 
 ```sh
-node scripts/bench/ingest.mjs http://127.0.0.1:8788 throwaway-local-id --n 200 --transport both --out .amp/in/orb-backup/ingest.json
+throwaway_secret="$(node -e 'console.log(require("node:crypto").randomBytes(16).toString("hex"))')"
+node scripts/bench/ingest.mjs http://127.0.0.1:8788 throwaway-local-id "$throwaway_secret" --n 200 --transport both --out .amp/in/orb-backup/ingest.json
 ```
 
-Use a throwaway ID in a local Worker only. Do not point this write benchmark at a real server ID. The secret is read from `CFSM_API_SECRET` when it is not passed positionally, so it does not need to appear in the command line. The script never prints it.
+Use a throwaway ID in a local Worker only. Do not point this write benchmark at a real server ID. Generate a throwaway secret and pass it explicitly as shown; never use `CFSM_API_SECRET` or another real credential. The script does not read credentials from the environment and never prints the value.
 
 `--transport http` measures sequential `POST /update` requests after one excluded warm-up. `--transport ws` connects to `/update`, sends the authenticated first frame, then sends later frames without repeating the ID or secret. The agent WebSocket protocol has no required per-report acknowledgement, so the ingest script reports connection and send latency only; `hub.mjs` measures end-to-end report-to-tick latency.
 
@@ -42,7 +43,8 @@ The harness snapshots the counters before and after the measured reports and div
 ### Hub load
 
 ```sh
-node scripts/bench/hub.mjs http://127.0.0.1:8788 throwaway-local-id --agents 12 --subscribers 4 --interval-ms 1000 --duration-ms 30000 --transport both --out .amp/in/orb-backup/hub.json
+throwaway_secret="$(node -e 'console.log(require("node:crypto").randomBytes(16).toString("hex"))')"
+node scripts/bench/hub.mjs http://127.0.0.1:8788 throwaway-local-id "$throwaway_secret" --agents 12 --subscribers 4 --interval-ms 1000 --duration-ms 30000 --transport both --out .amp/in/orb-backup/hub.json
 ```
 
 `--transport both` alternates simulated agents between HTTP and WebSocket. Each report carries a unique `net_in_speed` marker. Browser subscribers connect to `/api/ws`, send `{type:"subscribe",scope:"all"}`, and record arrival time when a `tick` contains the marker. Tick latency is measured once per subscriber that observes the report. HTTP latency is measured through response-body completion. WebSocket acknowledgement latency is reported separately when the server sends a frame after a report; it is not assumed by the protocol.
@@ -143,12 +145,12 @@ The live transfer figure excludes three cross-origin response bodies that did no
 | Authenticated HTTP ingest p50 | 50.38 ms | not measured on an implementation | `feat/backend` is not published; the `main` skeleton returns static text for `/update`. |
 | Authenticated HTTP ingest p95 | 71.10 ms | not measured on an implementation | Same. |
 | Authenticated HTTP ingest p99 | 91.58 ms | not measured on an implementation | Same. |
-| Skeleton HTTP harness p50 / p95 / p99 | — | 21.26 / 37.53 / 37.53 ms, 10× `200` | Exercises the harness only; the skeleton does not validate or store a report. |
+| Skeleton HTTP harness p50 / p95 / p99 | — | 14.40 / 18.50 / 18.50 ms, 3× `200` | Throwaway-secret harness run; the skeleton does not validate or store a report. |
 | WebSocket ingest | not measured | not measured | `/update` on the skeleton does not upgrade to WebSocket. |
 | D1 statements / report | not measured | not measured | `/api/bench/counters` is absent; the skeleton returns `text/plain`. |
 | D1 rows read / report | not measured | not measured | Same. |
 | D1 rows written / report | not measured | not measured | Same. |
-| Hub HTTP report p50 / p95 / p99 | — | 29.01 / 65.47 / 66.38 ms, 33 reports | Sequential skeleton harness run; not an ingest implementation. |
+| Hub HTTP report p50 / p95 / p99 | — | 15.34 / 18.79 / 18.79 ms, 3 reports | Throwaway-secret skeleton harness run; not an ingest implementation. |
 | Hub browser tick latency | not measured | not measured | The skeleton Hub sends `hello` and answers `ping`, but has no subscribe/snapshot/tick data path. |
 | Hub DO requests / report | not measured | not measured | Debug counters are absent. |
 

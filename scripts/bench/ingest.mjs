@@ -4,7 +4,7 @@ function parseArgs(argv) {
   const options = {
     base: null,
     id: null,
-    secret: process.env.CFSM_API_SECRET || null,
+    secret: null,
     n: 200,
     transport: 'http',
     intervalMs: 0,
@@ -28,7 +28,7 @@ function parseArgs(argv) {
   if (positional[3]) options.n = Number(positional[3]);
   if (positional.length > 4) throw new Error(`Too many positional arguments: ${positional[4]}`);
   if (!options.help && (!options.base || !options.id || !options.secret)) {
-    throw new Error('Usage: ingest.mjs <base-url> <server-id> <secret|CFSM_API_SECRET> [n] [--n n] [--transport http|ws|both] [--interval-ms 0] [--debug-path /api/bench/counters] [--out result.json]');
+    throw new Error('Usage: ingest.mjs <base-url> <server-id> <throwaway-secret> [n] [--n n] [--transport http|ws|both] [--interval-ms 0] [--debug-path /api/bench/counters] [--out result.json]');
   }
   if (!['http', 'ws', 'both'].includes(options.transport)) throw new Error('--transport must be http, ws, or both');
   if (!Number.isInteger(options.n) || options.n < 1) throw new Error('n must be a positive integer');
@@ -161,7 +161,7 @@ async function measureWebSocket(options) {
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
-    console.log('Usage: ingest.mjs <base-url> <server-id> <secret|CFSM_API_SECRET> [n] [--n n] [--transport http|ws|both] [--interval-ms 0] [--debug-path /api/bench/counters] [--out result.json]');
+    console.log('Usage: ingest.mjs <base-url> <server-id> <throwaway-secret> [n] [--n n] [--transport http|ws|both] [--interval-ms 0] [--debug-path /api/bench/counters] [--out result.json]');
     return;
   }
   const report = {
