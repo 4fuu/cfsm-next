@@ -437,9 +437,14 @@ export class Hub extends DurableObject<Env> {
       if (Number.isInteger(schema) && schema >= 3 && schema <= 7) {
         const descriptor = await describeAgentConfig(state.server, this.settings, schema);
         const hasConfig = md5 !== descriptor.md5 || descriptor.hasCorrection;
+        // The hints an installed agent follows: it sends its full report (the
+        // probes and machine facts) on the D1-write cadence, and fast frames
+        // only while a browser is watching. As the previous Worker did.
+        const reportIntervalMs = Math.max(60_000, state.server.report_interval * 1000);
+        const watching = this.ctx.getWebSockets().length > 0;
         this.send(ws, {
-          type: 'ack', ts: Date.now(), persisted: false, nextD1WriteAfterMs: ALARM_MS,
-          nextWssReportAfterMs: state.server.wss_report_interval * 1000,
+          type: 'ack', ts: Date.now(), persisted: true, nextD1WriteAfterMs: reportIntervalMs,
+          nextWssReportAfterMs: watching ? Math.max(1_000, state.server.wss_report_interval * 1000) : reportIntervalMs,
           config_schema: schema, config_md5: descriptor.md5, has_config: hasConfig,
           ua: String(this.settings.ua || 'cfsm'),
           ...(hasConfig ? { body: descriptor.body, config_body: descriptor.body, payload: { ...descriptor.payload, config_md5: descriptor.md5 } } : {}),

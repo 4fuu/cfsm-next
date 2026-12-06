@@ -270,3 +270,28 @@ test('a fast WebSocket frame keeps the machine facts and probes of the last full
   const fastSample = body.latestReportUpdates[0]!.samples.at(-1)!;
   assert.deepEqual(Object.keys(fastSample.data).sort(), ['cpu', 'net_in_speed', 'ram_used']);
 });
+
+test('the agent ack hints a full report on the report cadence', async () => {
+  const Hub = await loadHub();
+  const db = new D1Adapter();
+  const env = { DB: db as unknown as D1Database, API_SECRET: 'reload-secret' };
+  const storage = new ObjectStorage();
+  db.db.prepare('INSERT INTO servers (id, name) VALUES (?, ?)').run('reported', 'Reported');
+  db.db.prepare("INSERT INTO settings (key, value) VALUES ('site_options', ?)").run(JSON.stringify({ ua: 'cfsm' }));
+  const ctx = { storage, getWebSockets: () => [] };
+  const hub = new Hub(ctx, env);
+  const sent: string[] = [];
+  const ws = { send: (data: string) => { sent.push(data); }, close: () => {} } as unknown as WebSocket;
+  await (hub as unknown as { agentMessage(ws: WebSocket, attachment: unknown, message: string): Promise<void> }).agentMessage(
+    ws,
+    { kind: 'agent', authenticated: false, schema: 7, md5: '00' },
+    JSON.stringify({ id: 'reported', secret: 'reload-secret', metrics: { cpu: 1 }, config_schema: 7, config_md5: '00' }),
+  );
+  const ack = sent.map((frame) => JSON.parse(frame) as Record<string, unknown>).find((frame) => frame.type === 'ack');
+  assert.ok(ack, 'an ack frame is sent');
+  assert.equal(ack.ua, 'cfsm');
+  assert.equal(ack.persisted, true);
+  assert.equal(ack.nextD1WriteAfterMs, 60_000);
+  assert.equal(ack.nextWssReportAfterMs, 60_000);
+  assert.equal(typeof (ack.payload as Record<string, unknown>).collect_interval, 'number');
+});
