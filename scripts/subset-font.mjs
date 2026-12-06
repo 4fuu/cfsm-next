@@ -1,14 +1,7 @@
 import { spawnSync } from "node:child_process"
 import { copyFile, mkdir, readFile, readdir, stat } from "node:fs/promises"
 import { dirname, join, relative, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
-
-const root = fileURLToPath(new URL("../", import.meta.url))
-const themeRoot = join(root, "src/render/glyphscape")
-const source = resolve(process.argv[2] ?? join(root, "node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2"))
-const output = join(root, "public/fonts/geist-mono-subset.woff2")
-const license = join(root, "public/fonts/GEIST-MONO-LICENSE.txt")
-const sourceLicense = join(root, "node_modules/@fontsource-variable/geist-mono/LICENSE")
+import { fileURLToPath, pathToFileURL } from "node:url"
 
 async function filesUnder(directory) {
   const entries = await readdir(directory, { withFileTypes: true })
@@ -24,40 +17,55 @@ async function filesUnder(directory) {
   return files
 }
 
-const characters = new Set(Array.from({ length: 95 }, (_, index) => String.fromCharCode(index + 32)))
-for (const file of await filesUnder(themeRoot)) {
-  for (const character of await readFile(file, "utf8")) characters.add(character)
+export async function collectThemeCharacters(themeRoot) {
+  const characters = new Set(Array.from({ length: 95 }, (_, index) => String.fromCharCode(index + 32)))
+  for (const file of await filesUnder(themeRoot)) {
+    for (const character of await readFile(file, "utf8")) characters.add(character)
+  }
+  return characters
 }
-const text = [...characters].filter((character) => character.codePointAt(0) >= 32).sort().join("")
 
-await mkdir(dirname(output), { recursive: true })
-const result = spawnSync("pyftsubset", [
-  source,
-  `--text=${text}`,
-  `--output-file=${output}`,
-  "--flavor=woff2",
-  "--layout-features=*",
-  "--glyph-names",
-  "--symbol-cmap",
-  "--legacy-cmap",
-  "--notdef-glyph",
-  "--notdef-outline",
-  "--recommended-glyphs",
-  "--name-IDs=*",
-  "--name-languages=*",
-], { encoding: "utf8" })
+async function main() {
+  const root = fileURLToPath(new URL("../", import.meta.url))
+  const themeRoot = join(root, "src/render/glyphscape")
+  const source = resolve(process.argv[2] ?? join(root, "node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2"))
+  const output = join(root, "public/fonts/geist-mono-subset.woff2")
+  const license = join(root, "public/fonts/GEIST-MONO-LICENSE.txt")
+  const sourceLicense = join(root, "node_modules/@fontsource-variable/geist-mono/LICENSE")
+  const characters = await collectThemeCharacters(themeRoot)
+  const text = [...characters].filter((character) => character.codePointAt(0) >= 32).sort().join("")
 
-if (result.error) {
-  throw new Error(`pyftsubset is required (install fonttools and brotli): ${result.error.message}`)
+  await mkdir(dirname(output), { recursive: true })
+  const result = spawnSync("pyftsubset", [
+    source,
+    `--text=${text}`,
+    `--output-file=${output}`,
+    "--flavor=woff2",
+    "--layout-features=*",
+    "--glyph-names",
+    "--symbol-cmap",
+    "--legacy-cmap",
+    "--notdef-glyph",
+    "--notdef-outline",
+    "--recommended-glyphs",
+    "--name-IDs=*",
+    "--name-languages=*",
+  ], { encoding: "utf8" })
+
+  if (result.error) {
+    throw new Error(`pyftsubset is required (install fonttools and brotli): ${result.error.message}`)
+  }
+  if (result.status !== 0) {
+    throw new Error(result.stderr || `pyftsubset exited with ${result.status}`)
+  }
+  await copyFile(sourceLicense, license)
+
+  const before = (await stat(source)).size
+  const after = (await stat(output)).size
+  console.log(`source: ${relative(root, source)} (${before} bytes)`)
+  console.log(`subset: ${relative(root, output)} (${after} bytes)`)
+  console.log(`characters: ${[...characters].length}`)
+  console.log(`license: ${relative(root, license)}`)
 }
-if (result.status !== 0) {
-  throw new Error(result.stderr || `pyftsubset exited with ${result.status}`)
-}
-await copyFile(sourceLicense, license)
 
-const before = (await stat(source)).size
-const after = (await stat(output)).size
-console.log(`source: ${relative(root, source)} (${before} bytes)`)
-console.log(`subset: ${relative(root, output)} (${after} bytes)`)
-console.log(`characters: ${[...characters].length}`)
-console.log(`license: ${relative(root, license)}`)
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main()
