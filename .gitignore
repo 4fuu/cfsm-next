@@ -8,3 +8,4 @@ dist/
 agent/bin/
 agent/dist/
 test/.tmp/
+.amp-tmp/
