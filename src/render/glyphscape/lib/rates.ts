@@ -127,7 +127,7 @@ async function fetchRates(): Promise<Rates | null> {
 }
 
 export function useRates(live: boolean): Rates {
-  const [rates, setRates] = useState<Rates>(() => (live && cached()) || BUILT_IN)
+  const [rates, setRates] = useState<Rates>(BUILT_IN)
   useEffect(() => {
     if (!live) {
       setRates(BUILT_IN)

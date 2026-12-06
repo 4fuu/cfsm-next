@@ -1,0 +1,57 @@
+import type { HistoryMetricRow } from './glyphscape/types/cfsm.ts'
+import type { Lang } from './glyphscape/lib/i18n.ts'
+import type { LiveServer } from '../shared/types.ts'
+
+export interface DocumentRoute {
+  id: string | null
+  tab: 'resources' | 'latency'
+}
+
+export interface HydrationState {
+  config: import('./glyphscape/types/cfsm.ts').SiteConfig
+  servers: LiveServer[]
+  route: DocumentRoute
+  history?: { hours: number; rows: HistoryMetricRow[] }
+  now: number
+  lang: Lang
+}
+
+export interface DocumentOptions {
+  html: string
+  state: HydrationState
+  css: string
+  title: string
+  scriptPath?: string
+}
+
+const ATTRIBUTE: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+}
+
+export function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => ATTRIBUTE[character] ?? character)
+}
+
+export function escapeJson(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')
+}
+
+export function documentLang(lang: Lang): string {
+  return lang === 'zh' ? 'zh-CN' : lang
+}
+
+export function renderDocument({ html, state, css, title, scriptPath = '/assets/app.js' }: DocumentOptions): string {
+  const theme = state.config.theme_options.color_mode ?? 'auto'
+  const initial = escapeJson(state)
+  const script = escapeHtml(scriptPath)
+  return `<!doctype html><html lang="${documentLang(state.lang)}" data-theme="${escapeHtml(theme)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apiBase" content=""><title>${escapeHtml(title)}</title>${state.config.favicon ? `<link rel="icon" href="${escapeHtml(state.config.favicon)}">` : ''}<script>try{var r=document.documentElement,t=localStorage.getItem("theme"),m=localStorage.getItem("glyphscape:mode"),d=t?t==="dark":m==="dark"||(m!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches);if(d)r.classList.add("dark")}catch{}</script><style>${css}</style></head><body><div id="root">${html}</div><script type="application/json" id="cfsm-initial">${initial}</script><script>requestAnimationFrame(()=>requestAnimationFrame(()=>{var s=document.createElement("script");s.type="module";s.src=${JSON.stringify(script)};document.head.append(s)}))</script></body></html>`
+}

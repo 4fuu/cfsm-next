@@ -5,15 +5,16 @@ import { daysLeft, deployed } from "@/components/NodeCard"
 import { Regions } from "@/components/Regions"
 import { evenGrain, SPEED_WINDOW, throughput, type Node } from "@/lib/api"
 import { monthly, remaining, sum, type Rates } from "@/lib/cost"
+import { mediaQuery, pageHidden } from "@/lib/browser"
 import { bytes, money, pair, pct, percent, rate } from "@/lib/format"
 import { t, tk } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 
-const STILL = matchMedia("(prefers-reduced-motion: reduce)")
+const STILL = mediaQuery("(prefers-reduced-motion: reduce)")
 function useRoll(target: number, ms = 550): number {
   const [shown, setShown] = useState(target)
   const now = useRef(target)
-  const still = STILL.matches || document.hidden
+  const still = STILL.matches || pageHidden()
   useEffect(() => {
     if (still) {
       now.current = target

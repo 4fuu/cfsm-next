@@ -1,11 +1,14 @@
-/* Scan this app's own source and nothing else. Tailwind's automatic detection
-   walks the whole repository, turning a word in an unrelated file into a utility
-   class in the shipped stylesheet. The vendored pond is plain JavaScript that
-   names no class, so it is left out as well. */
+/* Route entry stylesheets opt into their own sources below; Tailwind's automatic
+   detection must not walk the whole repository and ship unrelated utilities. */
 @import "tailwindcss" source(none);
-@source "../index.html";
-@source "../src/App.tsx";
-@source "../src/components";
+
+@font-face {
+  font-family: "Geist Mono Variable";
+  src: url("/fonts/geist-mono-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
 
 @custom-variant dark (&:is(.dark *));
 

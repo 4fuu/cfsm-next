@@ -8,6 +8,7 @@ import { loadSettings, siteConfigFromSettings, sysConfigFromSettings } from './s
 import type { SettingsValues } from './ingest.ts';
 import { HISTORY_RANGES } from './shared/types.ts';
 import type { HistoryPoint, LiveServer, ServerStats, ServersResponse, SiteConfig } from './shared/types.ts';
+import { renderStatusPage, requestedLang } from './render/server.js';
 
 export { Hub };
 
@@ -104,6 +105,20 @@ function dataCache(settings: SettingsValues, authorized: boolean): string {
   return settings.is_public !== 'true' || authorized ? 'no-store' : 'public, max-age=5';
 }
 
+const cssCache = new Map<string, Promise<string>>();
+function pageCss(env: Env, route: 'dashboard' | 'detail'): Promise<string> {
+  let pending = cssCache.get(route);
+  if (!pending) {
+    pending = env.ASSETS.fetch(new Request(`https://assets.invalid/assets/${route}.css`))
+      .then((response) => {
+        if (!response.ok) throw new Error(`Missing ${route} stylesheet`);
+        return response.text();
+      });
+    cssCache.set(route, pending);
+  }
+  return pending;
+}
+
 async function renderPage(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const started = performance.now();
   const url = new URL(request.url);
@@ -111,21 +126,52 @@ async function renderPage(request: Request, env: Env, ctx: ExecutionContext): Pr
   const response = await env.HUB.get(id).fetch(new Request('https://hub/page'));
   if (!response.ok) return html('<h1>Status temporarily unavailable</h1>', 503, 'no-store');
   const data = await response.json<{ servers: LiveServer[]; settings: SettingsValues }>();
+  const config = siteConfigFromSettings(data.settings, false, false, null);
   const access = await authorizeDataRequest(request, env, data.settings);
-  if (access.response) return html('<h1>Sign in required</h1>', access.response.status, 'no-store');
+  const lang = requestedLang(request, config.default_language);
+  const css = await pageCss(env, url.pathname.startsWith('/s/') ? 'detail' : 'dashboard');
+  if (access.response) {
+    const page = new Response(await renderStatusPage({
+      config: siteConfigFromSettings(data.settings, access.authorized, access.verified, access.turnstileVerified),
+      servers: [],
+      now: Date.now(),
+      lang,
+      route: { id: null, tab: 'resources' },
+      css,
+    }), { status: access.response.status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+    page.headers.set('x-cfsm-render-ms', (performance.now() - started).toFixed(2));
+    return page;
+  }
   let servers = data.servers;
   if (!access.authorized) servers = servers.filter(server => server.is_hidden !== '1');
+  let route: { id: string | null; tab: 'resources' | 'latency' } = { id: null, tab: 'resources' };
+  let history: Awaited<ReturnType<typeof loadHistory>> | undefined;
   if (url.pathname.startsWith('/s/')) {
     const serverId = decodeURIComponent(url.pathname.slice(3));
     const server = servers.find(item => item.id === serverId);
-    if (!server) return html('<h1>Server not found</h1>', 404, 'no-store');
-    servers = [server];
+    route = { id: serverId, tab: url.searchParams.get('tab') === 'latency' ? 'latency' : 'resources' };
+    if (server) {
+      servers = [server];
+      const requestedHours = Number(url.searchParams.get('hours') ?? HISTORY_RANGES[0]!.hours);
+      const hours = HISTORY_RANGES.some(range => range.hours === requestedHours) ? requestedHours : HISTORY_RANGES[0]!.hours;
+      const now = Date.now();
+      const open = await hubOpenPoints(env, serverId, now - hours * 3_600_000, now);
+      history = await loadHistory(env, { id: serverId, hours, now, open });
+    }
   }
-  const title = String(data.settings.site_title || 'CF Server Monitor');
-  const page = html(placeholder(servers, title), 200, data.settings.is_public === 'true' && !access.authorized ? 'public, max-age=5, stale-while-revalidate=30' : 'no-store');
+  const publicConfig = siteConfigFromSettings(data.settings, access.authorized, access.verified, access.turnstileVerified);
+  const page = new Response(await renderStatusPage({ config: publicConfig, servers, now: Date.now(), lang, route, history, css }), {
+    status: 200,
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': data.settings.is_public === 'true' && !access.authorized ? 'public, max-age=5, stale-while-revalidate=30' : 'no-store',
+      'x-cfsm-lang': lang,
+      'x-cfsm-default-language': String(publicConfig.default_language ?? 'auto'),
+    },
+  });
   page.headers.set('x-cache', 'MISS');
   page.headers.set('x-cfsm-render-ms', (performance.now() - started).toFixed(2));
-  if (env.PAGE_CACHE !== 'false' && data.settings.is_public === 'true' && !access.authorized) ctx.waitUntil(cachePage(request.url, page));
+  if (env.PAGE_CACHE !== 'false' && data.settings.is_public === 'true' && !access.authorized && !url.searchParams.has('lang') && !url.searchParams.has('language')) ctx.waitUntil(cachePage(request.url, page));
   return page;
 }
 
@@ -134,11 +180,18 @@ async function handlePage(request: Request, env: Env, ctx: ExecutionContext): Pr
   if (env.PAGE_CACHE !== 'false' && !bypass) {
     const cached = await matchPage(request.url);
     if (cached) {
-      const headers = new Headers(cached.response.headers);
-      headers.set('x-cache', isFreshPage(cached.age) ? 'HIT' : 'STALE');
-      headers.set('x-cfsm-render-ms', '0.00');
-      if (!isFreshPage(cached.age)) ctx.waitUntil(renderPage(request, env, ctx));
-      return new Response(cached.response.body, { status: cached.response.status, statusText: cached.response.statusText, headers });
+      const url = new URL(request.url);
+      const explicit = url.searchParams.has('lang') || url.searchParams.has('language');
+      const cachedDefault = cached.response.headers.get('x-cfsm-default-language') ?? 'auto';
+      const cachedLang = cached.response.headers.get('x-cfsm-lang');
+      const wantedLang = requestedLang(request, cachedDefault);
+      if (!explicit && cachedLang === wantedLang) {
+        const headers = new Headers(cached.response.headers);
+        headers.set('x-cache', isFreshPage(cached.age) ? 'HIT' : 'STALE');
+        headers.set('x-cfsm-render-ms', '0.00');
+        if (!isFreshPage(cached.age)) ctx.waitUntil(renderPage(request, env, ctx));
+        return new Response(cached.response.body, { status: cached.response.status, statusText: cached.response.statusText, headers });
+      }
     }
   }
   return renderPage(request, env, ctx);

@@ -1,37 +1,33 @@
-import { StrictMode } from "react"
-import { render } from "react-dom"
+import { hydrate } from 'react-dom/client'
 
-import "@fontsource-variable/geist-mono/wght.css"
-
-import App from "./App.tsx"
-import "./index.css"
-import { getInitialInjectedLogo } from "./lib/siteLogo.ts"
+import App, { type PortInitial } from './App.tsx'
+import { mapHistoryToGlyphscape, serverToNode } from './lib/cfsmAdapter.ts'
+import { loadLocale, setLang } from './lib/i18n.ts'
+import { liveServerToServer } from './lib/live.ts'
+import { getInitialInjectedLogo } from './lib/siteLogo.ts'
+import type { HydrationState } from '../document.tsx'
 
 getInitialInjectedLogo()
 
-// Apply initial palette & scene class synchronously before first paint (CSP-safe replacement for external boot.js)
-;(function bootstrapPalette() {
-  try {
-    const root = document.documentElement
-    const theme = localStorage.getItem("theme")
-    const siteMode = localStorage.getItem("glyphscape:mode")
-    const sysDark = typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches
-    const dark = theme ? theme === "dark" : siteMode === "dark" || (siteMode !== "light" && sysDark)
-    if (dark) root.classList.add("dark")
-
-    const pondOff = localStorage.getItem("glyphscape:pond") === "off"
-    const pickedScene = localStorage.getItem("glyphscape:scene")
-    const siteScene = localStorage.getItem("glyphscape:scene-site")
-    const scene = pickedScene === "pond" || pickedScene === "wraith" ? pickedScene : siteScene
-    if (!pondOff && scene === "wraith") root.classList.add("wraith")
-  } catch {
-    // ignore restricted storage
+const root = document.getElementById('root')
+const initialElement = document.getElementById('cfsm-initial')
+if (root && initialElement?.textContent) {
+  const state = JSON.parse(initialElement.textContent) as HydrationState
+  await loadLocale(state.lang)
+  setLang(state.lang)
+  const nodes = state.servers.map((live) => {
+    const server = liveServerToServer(live)
+    return serverToNode(server, state.config, state.config.site_title, state.now)
+  })
+  const selected = state.route.id === null ? undefined : nodes.find((node) => node.id === state.route.id || node.rawId === state.route.id)
+  const initial: PortInitial = {
+    config: state.config,
+    nodes,
+    route: state.route,
+    history: state.history && selected ? mapHistoryToGlyphscape(state.history.rows, selected, state.config) : undefined,
+    hours: state.history?.hours,
+    now: state.now,
+    lang: state.lang,
   }
-})()
-
-render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-  document.getElementById("root")!,
-)
+  hydrate(<App initial={initial} />, root)
+}

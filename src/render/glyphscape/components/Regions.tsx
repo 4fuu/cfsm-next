@@ -3,6 +3,7 @@ import { lazy, Suspense, useMemo, useState, useSyncExternalStore } from "react"
 import { Flag } from "@/components/Flag"
 import type { Marker } from "@/components/Globe"
 import type { Node } from "@/lib/api"
+import { mediaQuery } from "@/lib/browser"
 import { countryName, placeOf } from "@/lib/countries"
 import { cn } from "@/lib/utils"
 import { t } from "@/lib/i18n"
@@ -20,7 +21,7 @@ const GLOBE_BOX = "mx-auto aspect-square w-full max-w-[9.5rem] sm:max-w-[17rem] 
 /** How many countries are listed before the rest fold behind a count. */
 const SHOWN = 8
 
-const NARROW = matchMedia("(max-width: 639px)")
+const NARROW = mediaQuery("(max-width: 639px)")
 
 /** Below Tailwind's `sm`, where the chips sit in one scrolling row. */
 function useNarrow() {
@@ -30,6 +31,7 @@ function useNarrow() {
       return () => NARROW.removeEventListener("change", notify)
     },
     () => NARROW.matches,
+    () => false,
   )
 }
 

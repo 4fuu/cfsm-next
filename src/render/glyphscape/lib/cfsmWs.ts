@@ -1,7 +1,9 @@
+import type { HubFrame } from '../../../shared/types.ts'
 import type { LatencyWindowPoint, Server, SysConfig, WsMessage, WsSample } from '@/types/cfsm'
 import { isProbeHiddenValue } from './cfsmAdapter'
 import { getWsUrl, isSameOrigin } from './cfsmConfig'
 import { getJwtToken } from './cfsmHttp'
+import { liveServerToServer } from './live'
 
 const LIVE_WINDOW_LIMIT = 24
 
@@ -183,6 +185,7 @@ export interface WsConnectionTarget {
   scope: 'all' | 'single'
   ids: string[]
   serverId?: string
+  multi?: boolean
 }
 
 export interface WsManagerCallbacks {
@@ -354,20 +357,40 @@ export class CfsmWsManager {
     const ws = new WebSocket(wsUrl)
     this.sockets.set(target.baseUrl, ws)
 
+    const subscribe = () => {
+      const ids = (target.scope === 'single' ? [target.serverId ?? target.ids[0]] : target.ids).filter((id): id is string => Boolean(id)).slice(0, 500)
+      ws.send(JSON.stringify({ type: 'subscribe', scope: 'all', ids }))
+    }
+
     ws.onopen = () => {
       this.attempts.set(target.baseUrl, 0)
       this.callbacks.onStatusChange?.(true)
-      if (target.scope === 'all') {
-        const ids = target.ids.slice(0, 500)
-        ws.send(JSON.stringify({ type: 'subscribe', scope: 'all', ids }))
-      }
+      subscribe()
     }
 
     ws.onmessage = (ev) => {
       try {
-        const msg = JSON.parse(String(ev.data)) as WsMessage
+        const msg = JSON.parse(String(ev.data)) as HubFrame | WsMessage
+        if (msg.type === 'hello') {
+          subscribe()
+          return
+        }
         if (msg.type === 'ping') {
           ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }))
+          return
+        }
+        if (msg.type === 'snapshot' || msg.type === 'tick') {
+          let buf = this.sampleBuffer.get(target.baseUrl)
+          if (!buf) {
+            buf = new Map()
+            this.sampleBuffer.set(target.baseUrl, buf)
+          }
+          for (const live of msg.servers) {
+            const mapped = liveServerToServer(live)
+            mapped._apiBase = target.baseUrl
+            mapped._uid = target.multi ? `${target.baseUrl}::${live.id}` : live.id
+            buf.set(live.id, mapped)
+          }
           return
         }
         if (msg.type === 'batchUpdate' && Array.isArray(msg.updates)) {

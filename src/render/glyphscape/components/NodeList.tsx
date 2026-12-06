@@ -8,13 +8,14 @@ import { NodeCard } from "@/components/NodeCard"
 import { NodeTable } from "@/components/NodeTable"
 import { Toolbar, type View } from "@/components/Toolbar"
 import type { Node } from "@/lib/api"
+import { mediaQuery } from "@/lib/browser"
 import { countryName } from "@/lib/countries"
 import type { Rates } from "@/lib/cost"
 import { NO_FILTERS, STATUSES, type Filters, type Status } from "@/lib/filter"
 import { t } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 
-const WIDE = matchMedia("(min-width: 1280px)")
+const WIDE = mediaQuery("(min-width: 1280px)")
 
 function useWide() {
   return useSyncExternalStore(
@@ -23,6 +24,7 @@ function useWide() {
       return () => WIDE.removeEventListener("change", notify)
     },
     () => WIDE.matches,
+    () => false,
   )
 }
 

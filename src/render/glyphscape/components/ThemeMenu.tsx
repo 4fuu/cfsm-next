@@ -1,8 +1,6 @@
 import { ChoiceMenu, type MenuIcon } from "@/components/ChoiceMenu"
 import { AutoIcon, GhostIcon, GhostOffIcon, KoiIcon, KoiOffIcon, MoonIcon, SunIcon } from "@/components/icons"
 import { t, tk } from "@/lib/i18n"
-import { preloadPond } from "@/lib/pond"
-import { preloadRealm } from "@/lib/realm"
 
 export type ThemeChoice = "light" | "dark" | "auto"
 export type SceneChoice = "pond" | "wraith" | "off"
@@ -59,8 +57,8 @@ export function SceneMenu({ choice, scene, onPick }: { choice: SceneChoice; scen
       // idle prefetch has not already brought it, so the switch itself does
       // not wait on the network.
       onOpen={() => {
-        preloadPond()
-        preloadRealm()
+        void import("@/lib/pond").then(({ preloadPond }) => preloadPond())
+        void import("@/lib/realm").then(({ preloadRealm }) => preloadRealm())
       }}
       buttonClassName={ICON_BUTTON}
     >

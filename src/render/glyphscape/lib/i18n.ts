@@ -1,8 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
 
-import en from "@/locales/en"
-import zhTW from "@/locales/zh-TW"
-
 /**
  * UI language. The Simplified Chinese text is the key: `t("内存")` returns it as
  * is for `zh` and looks it up in the `en` / `zh-TW` tables otherwise, falling
@@ -21,7 +18,17 @@ export const LANG_PREF_KEY = "language_preference"
 /** Each language named in itself, as language pickers do; not translated. */
 export const LANG_LABELS: Record<Lang, string> = { zh: "简体", "zh-TW": "繁體", en: "EN" }
 
-const TABLES: Record<Exclude<Lang, "zh">, Record<string, string>> = { en, "zh-TW": zhTW }
+const TABLES: Partial<Record<Lang, Record<string, string>>> = {}
+
+export function registerLocale(lang: Lang, table: Record<string, string>): void {
+  if (lang !== "zh") TABLES[lang] = table
+}
+
+export async function loadLocale(lang: Lang): Promise<void> {
+  if (lang === "zh" || TABLES[lang]) return
+  const module = lang === "en" ? await import("@/locales/en") : await import("@/locales/zh-TW")
+  registerLocale(lang, module.default)
+}
 
 /** Codes the admin panel knows (`src/shared/languages.js` upstream), lower-cased, to the language shown here. */
 const KNOWN: Record<string, Lang> = { zh: "zh", "zh-tw": "zh-TW", en: "en", ja: "en", id: "en", fr: "en", es: "en" }
@@ -77,7 +84,7 @@ export function resolveLang(pref: unknown, siteDefault: unknown, languages?: rea
  * picked by a numeric `n` (singular for exactly 1).
  */
 export function t(key: string, params?: Record<string, string | number | null | undefined>): string {
-  let text = current === "zh" ? key : (TABLES[current][key] ?? key)
+  let text = current === "zh" ? key : (TABLES[current]?.[key] ?? key)
   if (text.includes("||")) {
     const [one, many] = text.split("||")
     text = params?.n === 1 || params?.n === "1" ? one : many
@@ -107,16 +114,19 @@ function readPref(): string | null {
  * the picker does not claim EN was chosen and only a deliberate pick replaces
  * it; re-picking the highlighted choice writes nothing.
  */
-export function useLanguage(siteDefault: unknown) {
-  const [pref, setPref] = useState<string | null>(readPref)
+export function useLanguage(siteDefault: unknown, initialLang?: Lang) {
+  const [pref, setPref] = useState<string | null>(null)
+  const [serverLang, setServerLang] = useState<Lang | undefined>(initialLang)
   useEffect(() => {
+    setPref(readPref())
+    setServerLang(undefined)
     const onStorage = (e: StorageEvent) => {
       if (e.key === LANG_PREF_KEY || e.key === null) setPref(readPref())
     }
     window.addEventListener("storage", onStorage)
     return () => window.removeEventListener("storage", onStorage)
   }, [])
-  const lang = resolveLang(pref, siteDefault)
+  const lang = serverLang ?? resolveLang(pref, siteDefault)
   // Before the children render, so their `t` calls read the new language.
   if (current !== lang) setLang(lang)
   const shown = knownLang(pref)
@@ -127,13 +137,17 @@ export function useLanguage(siteDefault: unknown) {
     // Re-picking the highlighted choice changes nothing. With a foreign preference
     // nothing is highlighted, so any pick, 跟随站点 included, is a real change.
     if (!foreign && next === exact) return
-    try {
-      if (next) localStorage.setItem(LANG_PREF_KEY, next)
-      else localStorage.removeItem(LANG_PREF_KEY)
-    } catch {
-      // storage blocked: the choice still applies to this page
+    const apply = () => {
+      try {
+        if (next) localStorage.setItem(LANG_PREF_KEY, next)
+        else localStorage.removeItem(LANG_PREF_KEY)
+      } catch {
+        // storage blocked: the choice still applies to this page
+      }
+      setPref(next)
     }
-    setPref(next)
+    if (next) void loadLocale(next).then(apply)
+    else apply()
   }, [exact, foreign])
   return { lang, pref: exact, foreign, choose }
 }

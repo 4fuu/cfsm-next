@@ -97,18 +97,17 @@ export function parseLoadAvg(raw?: string): [number, number, number] {
   return [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0]
 }
 
-export function computeUptimeSeconds(bootTime?: string | number): number {
+export function computeUptimeSeconds(bootTime?: string | number, now = Date.now()): number {
   const bt = Number(bootTime || 0)
   if (!Number.isFinite(bt) || bt <= 0) return 0
   const bootMs = bt < 1e12 ? bt * 1000 : bt
-  return Math.max(0, Math.floor((Date.now() - bootMs) / 1000))
+  return Math.max(0, Math.floor((now - bootMs) / 1000))
 }
 
 export function isServerOnline(server: Pick<Server, 'last_updated' | 'is_online'>): boolean {
-  const ts = Number(server.last_updated || 0)
-  if (ts > 0) return Date.now() - ts < ONLINE_THRESHOLD_MS
   if (typeof server.is_online === 'boolean') return server.is_online
-  return false
+  const ts = Number(server.last_updated || 0)
+  return ts > 0 && Date.now() - ts < ONLINE_THRESHOLD_MS
 }
 
 export function parseGpuInfo(gpuInfo?: Server['gpu_info']): GpuItem[] {
@@ -195,7 +194,7 @@ export function getCfsmCarriers(config?: Partial<SiteConfig> | null): CfsmCarrie
   ]
 }
 
-export function serverToNode(s: Server, siteConfig?: Partial<SiteConfig> | null, siteName?: string): Node {
+export function serverToNode(s: Server, siteConfig?: Partial<SiteConfig> | null, siteName?: string, now = Date.now()): Node {
   const ramTotalBytes = Math.max(0, Number(s.ram_total || 0)) * MB
   const ramUsedBytes = Math.max(0, Number(s.ram_used || 0)) * MB
   const swapTotalBytes = Math.max(0, Number(s.swap_total || 0)) * MB
@@ -206,7 +205,7 @@ export function serverToNode(s: Server, siteConfig?: Partial<SiteConfig> | null,
   const online = isServerOnline(s)
   const hasReported = Number(s.cpu_cores || 0) > 0 || ramTotalBytes > 0 || diskTotalBytes > 0 || lastUpdatedMs > 0
   const lastSeenSec = lastUpdatedMs > 0 ? Math.floor(lastUpdatedMs / 1000) : 0
-  const lastSeenAgo = lastUpdatedMs > 0 ? Math.max(0, Math.floor((Date.now() - lastUpdatedMs) / 1000)) : null
+  const lastSeenAgo = lastUpdatedMs > 0 ? Math.max(0, Math.floor((now - lastUpdatedMs) / 1000)) : null
   const rxSpeed = Math.max(0, Number(s.net_in_speed || 0))
   const txSpeed = Math.max(0, Number(s.net_out_speed || 0))
   const totalRx = Math.max(0, Number(s.net_rx || 0))
@@ -238,7 +237,7 @@ export function serverToNode(s: Server, siteConfig?: Partial<SiteConfig> | null,
     last_seen_ago: lastSeenAgo,
     metrics: hasReported
       ? {
-          uptime: computeUptimeSeconds(s.boot_time),
+          uptime: computeUptimeSeconds(s.boot_time, now),
           cpu: Math.max(0, Math.min(100, Number(s.cpu || 0))),
           load: parseLoadAvg(s.load_avg),
           mem_total: ramTotalBytes,
