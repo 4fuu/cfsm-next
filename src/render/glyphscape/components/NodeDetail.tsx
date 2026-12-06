@@ -37,14 +37,12 @@ const UPTIME_SLICES_NARROW = 48
 const LATENCY_HEIGHT = "h-[clamp(18rem,45svh,28rem)]"
 
 function resolutionLabel(history: DetailHistory): string {
-  const lang = getLang()
-  if (history.resolution === "raw") return lang === "en" ? "Raw samples" : lang === "zh-TW" ? "原始樣本" : "原始样本"
+  if (history.resolution === "raw") return t("原始样本")
   const minutes = history.step / 60
   const value = minutes >= 60 && minutes % 60 === 0 ? minutes / 60 : minutes
-  const unit = minutes >= 1440 && minutes % 1440 === 0 ? "day" : minutes >= 60 && minutes % 60 === 0 ? "hour" : "minute"
-  if (lang === "en") return `${value}-${unit} averages`
-  if (lang === "zh-TW") return `${value} ${unit === "day" ? "天" : unit === "hour" ? "小時" : "分鐘"}平均值`
-  return `${value} ${unit === "day" ? "天" : unit === "hour" ? "小时" : "分钟"}平均值`
+  if (minutes >= 1440 && minutes % 1440 === 0) return t("{n} 天平均值", { n: value })
+  if (minutes >= 60 && minutes % 60 === 0) return t("{n} 小时平均值", { n: value })
+  return t("{n} 分钟平均值", { n: value })
 }
 
 const rateRung = (index: number) => 1024 ** Math.floor(index / 3) * 10 ** (index % 3)

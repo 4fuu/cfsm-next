@@ -21,6 +21,6 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    include: ['src/render/glyphscape/**/*.test.{ts,tsx}', 'src/render/admin/**/*.test.{ts,tsx}'],
+    include: ['src/render/**/*.test.{ts,tsx}'],
   },
 });
