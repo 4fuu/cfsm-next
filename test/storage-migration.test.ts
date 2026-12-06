@@ -1,0 +1,85 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+const OLD_COLUMNS = [
+  'id INTEGER PRIMARY KEY', 'server_id TEXT NOT NULL', 'timestamp INTEGER DEFAULT 0',
+  'agent_version TEXT DEFAULT ""', 'cpu REAL DEFAULT 0', 'load_avg TEXT DEFAULT "0"',
+  'net_in_speed REAL DEFAULT 0', 'net_out_speed REAL DEFAULT 0', 'net_rx REAL DEFAULT 0', 'net_tx REAL DEFAULT 0',
+  'processes INTEGER DEFAULT 0', 'tcp_conn INTEGER DEFAULT 0', 'udp_conn INTEGER DEFAULT 0',
+  'ping_ct INTEGER DEFAULT 0', 'ping_cu INTEGER DEFAULT 0', 'ping_cm INTEGER DEFAULT 0', 'ping_bd INTEGER DEFAULT 0',
+  'ping_node_1 INTEGER DEFAULT 0', 'ping_node_2 INTEGER DEFAULT 0', 'ping_node_3 INTEGER DEFAULT 0', 'ping_node_4 INTEGER DEFAULT 0',
+  'loss_ct REAL DEFAULT NULL', 'loss_cu REAL DEFAULT NULL', 'loss_cm REAL DEFAULT NULL', 'loss_bd REAL DEFAULT NULL',
+  'loss_node_1 REAL DEFAULT NULL', 'loss_node_2 REAL DEFAULT NULL', 'loss_node_3 REAL DEFAULT NULL', 'loss_node_4 REAL DEFAULT NULL',
+  'ram_total REAL DEFAULT 0', 'ram_used REAL DEFAULT 0', 'swap_total REAL DEFAULT 0', 'swap_used REAL DEFAULT 0',
+  'disk_total REAL DEFAULT 0', 'disk_used REAL DEFAULT 0', 'disk_read_bps REAL', 'disk_write_bps REAL',
+  'disk_read_iops REAL', 'disk_write_iops REAL', 'disk_await_ms REAL', 'disk_util REAL',
+  'cpu_cores INTEGER DEFAULT 0', 'cpu_info TEXT DEFAULT ""', 'gpu_info TEXT DEFAULT ""', 'arch TEXT DEFAULT ""',
+  'os TEXT DEFAULT ""', 'kernel_version TEXT DEFAULT ""', 'region TEXT DEFAULT ""', 'ip_v4 TEXT DEFAULT "0"',
+  'ip_v6 TEXT DEFAULT "0"', 'boot_time TEXT DEFAULT ""', 'net_rx_monthly REAL DEFAULT 0', 'net_tx_monthly REAL DEFAULT 0',
+];
+
+function seedDatabase(path: string, now: number): void {
+  const db = new DatabaseSync(path);
+  db.exec(`CREATE TABLE servers (id TEXT PRIMARY KEY, name TEXT, region TEXT, history_partition_id INTEGER, timestamp INTEGER);
+    CREATE TABLE metrics_history (${OLD_COLUMNS.join(', ')});
+    CREATE TABLE metrics_history_old (${OLD_COLUMNS.join(', ')});
+    INSERT INTO servers VALUES ('server-a', 'A', 'HK', 1, 0), ('server-b', 'B', 'US', 2, 0);`);
+  const insert = db.prepare(`INSERT INTO metrics_history (id, server_id, timestamp, cpu, net_rx, net_tx, boot_time, ping_ct, ping_bd, loss_ct)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  insert.run(1, 'server-a', now - 3_600_000, 10, 1_000, 2_000, 'boot-a', 12, 'false', 0);
+  insert.run(2, 'server-a', now - 10 * 86_400_000, 20, 2_000, 4_000, 'boot-a', 13, 'false', 0);
+  insert.run(3, 'server-a', now - 400 * 86_400_000, 30, 500, 1_000, 'boot-b', 14, 'false', 0);
+  const insertOld = db.prepare(`INSERT INTO metrics_history_old (id, server_id, timestamp, cpu, net_rx, net_tx, boot_time, ping_ct, ping_bd, loss_ct)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  insertOld.run(4, 'server-a', now - 20 * 86_400_000, 40, 3_000, 6_000, 'boot-a', 15, 'false', 0);
+  insertOld.run(5, 'server-a', now - 500 * 86_400_000, 50, 4_000, 8_000, 'boot-b', 16, 'false', 0);
+  db.close();
+}
+
+function runMigration(path: string, now: number): Record<string, number | string> {
+  const result = spawnSync(process.execPath, ['scripts/migrate.mjs', '--db', path, '--now', String(now)], {
+    cwd: process.cwd(),
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout) as Record<string, number | string>;
+}
+
+test('migration is local, pages old history, seeds timestamps, and is idempotent', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'cfsm-migrate-'));
+  const path = join(directory, 'old.sqlite');
+  const now = Date.UTC(2026, 11, 6, 12);
+  try {
+    seedDatabase(path, now);
+    const first = runMigration(path, now);
+    assert.equal(first.mode, 'same-local-file');
+    assert.equal(first.pageSize, 5_000);
+    assert.equal(first.historyRowsRead, 5);
+    assert.equal(first.samplesInserted, 1);
+    assert.equal(first.rollupsInserted, 10);
+    assert.equal(first.serversUpdated, 1);
+
+    const second = runMigration(path, now);
+    assert.equal(second.samplesInserted, 0);
+    assert.equal(second.rollupsInserted, 0);
+    assert.equal(second.serversUpdated, 0);
+
+    const db = new DatabaseSync(path, { readOnly: true });
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM samples').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM rollups').get() as { n: number }).n, 10);
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM metrics_history').get() as { n: number }).n, 3);
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM metrics_history_old').get() as { n: number }).n, 2);
+    const server = db.prepare("SELECT last_sample_ts, last_seen_ts FROM servers WHERE id = 'server-a'").get() as { last_sample_ts: number; last_seen_ts: number };
+    assert.deepEqual({ ...server }, { last_sample_ts: now - 3_600_000, last_seen_ts: now - 3_600_000 });
+    const disabled = db.prepare('SELECT ping_bd FROM samples').get() as { ping_bd: string };
+    assert.equal(disabled.ping_bd, 'false');
+    db.close();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

@@ -9,3 +9,4 @@ agent/bin/
 agent/dist/
 test/.tmp/
 .amp-tmp/
+wrangler.smoke.toml
