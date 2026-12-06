@@ -8,6 +8,7 @@ import { createHistoryWriter, ensureHistorySchema } from './storage/api.ts';
 import type { HistoryWriter } from './storage/api.ts';
 import { withD1Counters } from './counters.ts';
 import type { D1Counters } from './counters.ts';
+import { PROBE_KEYS } from './shared/types.ts';
 import type { ClientFrame, HubFrame, LatencyPoint, LiveMetrics, LiveServer } from './shared/types.ts';
 import type { Env } from './index.ts';
 
@@ -43,6 +44,12 @@ const SERVER_METADATA_FLUSH_MS = 3_600_000;
 
 function emptyState(server: StoredServer): LiveState {
   return { server, metrics: normalizeMetrics({}), agentVersion: '', lastUpdated: 0, lastSeenTs: server.last_seen_ts, latencyWindow: [] };
+}
+
+function latencyPoint(ts: number, metrics: LiveMetrics): LatencyPoint {
+  const point: LatencyPoint = { ts };
+  for (const key of PROBE_KEYS) point[key] = metrics.ping[key];
+  return point;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -112,6 +119,14 @@ export class Hub extends DurableObject<Env> {
       const servers = await listServers(this.countedDb);
       this.storeServers(servers);
       for (const server of servers) this.states.set(server.id, emptyState(server));
+    }
+    for (const state of this.states.values()) {
+      const latest = this.writer.latest(state.server.id);
+      if (!latest) continue;
+      state.metrics = normalizeMetrics(latest.metrics);
+      state.lastUpdated = latest.ts;
+      state.lastSeenTs = Math.max(state.lastSeenTs, latest.ts);
+      state.latencyWindow = [latencyPoint(latest.ts, state.metrics)];
     }
     const storedSettings = this.meta('settings');
     if (storedSettings) {
@@ -210,9 +225,8 @@ export class Hub extends DurableObject<Env> {
       state.lastUpdated = latest.ts;
       state.lastSeenTs = now;
       if (report.agentVersion) state.agentVersion = report.agentVersion;
-      const point: LatencyPoint = { ts: latest.ts };
-      for (const key of Object.keys(latest.metrics.ping) as Array<keyof LiveMetrics['ping']>) {
-        point[key] = latest.metrics.ping[key];
+      const point = latencyPoint(latest.ts, latest.metrics);
+      for (const key of PROBE_KEYS) {
         const loss = latest.metrics.loss[key];
         if (loss !== false) (point as unknown as Record<string, unknown>)[`loss_${key}`] = loss;
       }

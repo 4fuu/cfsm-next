@@ -67,6 +67,7 @@ test('append is memory-only and checkpoints restore the open hour', async () => 
   assert.equal((db.db.prepare('SELECT ts FROM checkpoints').get() as { ts: number }).ts, now + 10 * 60_000);
   const restarted = createHistoryWriter(binding);
   await restarted.restore();
+  assert.equal(restarted.latest('server')?.metrics.cpu, 3);
   const open = restarted.openPoints('server', now, now + 3_600_000);
   assert.deepEqual(open.map((point) => point.cpu), [1, 2, 3]);
   const history = await queryHistory(binding, { id: 'server', hours: 1, now: now + 10 * 60_000, open });

@@ -1,0 +1,134 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import type { SQLInputValue } from 'node:sqlite';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
+import { HISTORY_SCHEMA_SQL } from '../src/storage/d1.ts';
+
+class D1Adapter {
+  readonly db = new DatabaseSync(':memory:');
+
+  constructor() {
+    this.db.exec(`CREATE TABLE servers (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', server_group TEXT NOT NULL DEFAULT 'Default',
+      region TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+      price TEXT NOT NULL DEFAULT '', billing_cycle TEXT NOT NULL DEFAULT 'month', auto_renewal TEXT NOT NULL DEFAULT '0',
+      currency TEXT NOT NULL DEFAULT '¥', expire_date TEXT NOT NULL DEFAULT '', traffic_limit TEXT NOT NULL DEFAULT '',
+      traffic_calc_type TEXT NOT NULL DEFAULT 'total', traffic_alert_percent INTEGER DEFAULT NULL, traffic_alert_state TEXT,
+      "interface" TEXT NOT NULL DEFAULT '', reset_day INTEGER NOT NULL DEFAULT 1, collect_interval INTEGER NOT NULL DEFAULT 0,
+      report_interval INTEGER NOT NULL DEFAULT 60, wss_report_interval INTEGER NOT NULL DEFAULT 2,
+      connection_mode TEXT NOT NULL DEFAULT 'auto', ping_mode TEXT NOT NULL DEFAULT 'tcp', auto_update TEXT NOT NULL DEFAULT '0',
+      custom_ct TEXT NOT NULL DEFAULT '', custom_cu TEXT NOT NULL DEFAULT '', custom_cm TEXT NOT NULL DEFAULT '', custom_bd TEXT NOT NULL DEFAULT '',
+      node_1 TEXT NOT NULL DEFAULT '', node_2 TEXT NOT NULL DEFAULT '', node_3 TEXT NOT NULL DEFAULT '', node_4 TEXT NOT NULL DEFAULT '',
+      rx_correction REAL DEFAULT NULL, tx_correction REAL DEFAULT NULL, offline_notify_disabled TEXT NOT NULL DEFAULT '0',
+      is_hidden TEXT NOT NULL DEFAULT '0', sort_order INTEGER NOT NULL DEFAULT 0, history_partition_id INTEGER NOT NULL DEFAULT 0,
+      timestamp INTEGER NOT NULL DEFAULT 0, last_sample_ts INTEGER NOT NULL DEFAULT 0, last_seen_ts INTEGER NOT NULL DEFAULT 0,
+      agent_version TEXT NOT NULL DEFAULT ''
+    ) WITHOUT ROWID`);
+    this.db.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID');
+    this.db.exec('CREATE TABLE webhook_events (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL) WITHOUT ROWID');
+    this.db.exec(HISTORY_SCHEMA_SQL);
+  }
+
+  prepare(sql: string) {
+    const statement = this.db.prepare(sql);
+    let params: SQLInputValue[] = [];
+    const bound = {
+      bind(...values: SQLInputValue[]) { params = values; return bound; },
+      async run() { return { success: true, results: [], meta: { changes: Number(statement.run(...params).changes) } }; },
+      async all() { return { success: true, results: statement.all(...params), meta: {} }; },
+      async first() { return statement.get(...params) ?? null; },
+    };
+    return bound;
+  }
+
+  async batch(statements: Array<{ run(): Promise<unknown> }>) {
+    return Promise.all(statements.map((statement) => statement.run()));
+  }
+}
+
+class ObjectStorage {
+  readonly db = new DatabaseSync(':memory:');
+  readonly sql = {
+    exec: (sql: string, ...params: SQLInputValue[]) => {
+      if (/^\s*(CREATE|INSERT|UPDATE|DELETE)/i.test(sql)) {
+        this.db.prepare(sql).run(...params);
+        return { toArray: () => [] };
+      }
+      return { toArray: () => this.db.prepare(sql).all(...params) };
+    },
+  };
+
+  transactionSync<T>(fn: () => T): T {
+    this.db.exec('BEGIN');
+    try { const result = fn(); this.db.exec('COMMIT'); return result; }
+    catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  async getAlarm() { return null; }
+  async setAlarm() {}
+}
+
+async function loadHub() {
+  const root = resolve('.');
+  const scratch = resolve(root, '.amp/in/orb-backup');
+  await mkdir(scratch, { recursive: true });
+  const stub = resolve(scratch, 'durable-object-stub.mjs');
+  const bundle = resolve(scratch, 'hub-reload-bundle.mjs');
+  await writeFile(stub, 'export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }\n');
+  await build({
+    absWorkingDir: root,
+    entryPoints: ['src/hub.ts'],
+    outfile: bundle,
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    target: 'node22',
+    alias: { 'cloudflare:workers': stub },
+    logLevel: 'silent',
+  });
+  return (await import(`${pathToFileURL(bundle).href}?${Date.now()}`)).Hub as new (ctx: unknown, env: unknown) => {
+    fetch(request: Request): Promise<Response>;
+    alarm(): Promise<void>;
+  };
+}
+
+test('a fresh Hub restores the checkpoint latest sample and online state', async () => {
+  const Hub = await loadHub();
+  const db = new D1Adapter();
+  const env = { DB: db as unknown as D1Database, API_SECRET: 'reload-secret' };
+  const storage = new ObjectStorage();
+  db.db.prepare('INSERT INTO servers (id, name) VALUES (?, ?)').run('reported', 'Reported');
+  db.db.prepare('INSERT INTO servers (id, name) VALUES (?, ?)').run('never', 'Never');
+  const ctx = { storage, getWebSockets: () => [] };
+
+  const first = new Hub(ctx, env);
+  const now = Date.now();
+  const report = await first.fetch(new Request('https://hub/update', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id: 'reported', secret: 'reload-secret', agent_version: 'v1.2.3', samples: [{ ts: now, metrics: {
+      cpu: 42.5, ram_used: 512, ram_total: 1024, disk_used: 20, disk_total: 100,
+      net_in_speed: 1234, net_out_speed: 567, ping_ct: 154, ping_cu: null, loss_ct: 0,
+    } }] }),
+  }));
+  assert.equal(report.status, 200);
+  await first.alarm();
+
+  const restarted = new Hub(ctx, env);
+  const response = await restarted.fetch(new Request('https://hub/state'));
+  const body = await response.json() as { servers: Array<{ id: string; cpu: number; ram_used: number; net_in_speed: number; is_online: boolean; last_seen_ts: number; ping: { ct: number | null } }> };
+  const reported = body.servers.find((server) => server.id === 'reported');
+  const never = body.servers.find((server) => server.id === 'never');
+  assert.equal(reported?.cpu, 42.5);
+  assert.equal(reported?.ram_used, 512);
+  assert.equal(reported?.net_in_speed, 1234);
+  assert.equal(reported?.ping.ct, 154);
+  assert.equal(reported?.is_online, true);
+  assert.ok((reported?.last_seen_ts ?? 0) >= now);
+  assert.equal(never?.is_online, false);
+  assert.equal(never?.cpu, 0);
+});
