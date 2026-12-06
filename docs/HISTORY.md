@@ -23,7 +23,13 @@ proof.
 |---|---|---|---|---|
 | Raw | as reported, at most one sample per 10 s | D1 `sample_chunks` | 48 h | one row per server per UTC hour, up to 360 samples |
 | 5-minute | 300 s | D1 `rollup_chunks`, `resolution='5m'` | 1 y | one row per server per UTC day, 288 buckets |
-| 1-hour | 3600 s | R2 objects | 5 y | daily object with 24 buckets, monthly object with up to 744 |
+| 1-hour | 3600 s | D1 `rollup_chunks`, `resolution='1h'` | 5 y | one row per server per UTC month, up to 744 buckets |
+
+The 1-hour tier lives in D1 because the deployment account has R2 disabled: the R2 API
+returns 403 code 10042 ("Please enable R2 through the Cloudflare Dashboard"), and there
+is no API route to enable it. A Worker that declares an R2 binding therefore cannot be
+deployed to that account. Monthly D1 chunks keep the same bounded row and read costs
+without requiring a second storage product.
 
 The 1-minute rollup is the in-memory intermediate between raw samples and the 5-minute
 bucket. It is not stored: a range that needs 1-minute points is inside the raw window, and
@@ -37,9 +43,8 @@ Targets for six servers reporting every 60 s:
 |---|---|
 | D1 rows written per day | ≤ 1,100 |
 | D1 statements per 30 s tick, all servers | ≤ 12 |
-| R2 Class A operations per day | ≤ 200 |
-| Retained D1 size | ≤ 160 MB |
-| Retained R2 size, 5 years | ≤ 150 MB |
+| D1 rows read per server, 5-year query | ≤ 62 |
+| Retained 1-hour D1 size, 5 years | ≤ 60 MB |
 | Samples lost on a Hub restart | ≤ 10 minutes |
 
 ## Who writes what
@@ -47,18 +52,18 @@ Targets for six servers reporting every 60 s:
 - **The Hub Durable Object** owns the write path and calls the history engine in
   `src/storage/`:
   - `writer.append(serverId, samples)` on each accepted report. It updates the open raw
-    hour, the 1-minute reducer, and the open `5m` and `1h` day buckets, all in memory.
-    Nothing is written.
+    hour, the 1-minute reducer, the open `5m` day buckets, and the open `1h` month
+    buckets, all in memory. Nothing is written.
   - `writer.tick(now)` from the Hub's 30-second alarm. It rewrites the server's
     `checkpoints` row when the last one is older than 10 minutes, writes a closed
-    `sample_chunks` row when an hour closes, writes closed `rollup_chunks` rows when a
-    day closes, and writes the R2 objects for a closed day and month.
+    `sample_chunks` row when an hour closes, writes a closed `5m` row when a day closes,
+    and writes one `1h` row when a UTC month closes.
 - **No report performs a durable write.** The checkpoint is the only thing that makes the
   Hub restartable; a restart loses at most the checkpoint interval.
 - **The retention job** (`writer.tick` at the top of an hour) deletes `sample_chunks`
-  rows older than 48 hours, `rollup_chunks` rows with `5m` older than 1 year, R2 objects
-  older than 5 years, and each temporary `1h` row once its R2 object is confirmed. Every
-  delete is bounded by `chunk_ts` and touches few rows.
+  rows older than 48 hours, `rollup_chunks` rows with `5m` older than 1 year, and
+  `rollup_chunks` rows with `1h` older than 5 years. Every delete is bounded by
+  `chunk_ts` and touches few rows.
 
 ## Reading
 
@@ -70,7 +75,7 @@ Targets for six servers reporting every 60 s:
 | ≤ 48 | raw, downsampled by bucket | ≤ 600 |
 | ≤ 720 (30 d) | 5-minute rollup, downsampled by bucket | ≤ 1,440 |
 | ≤ 8,760 (1 y) | 5-minute rollup, downsampled by bucket | ≤ 1,200 |
-| > 1 y | 1-hour from R2 | ≤ 1,200 |
+| > 1 y | 1-hour from monthly D1 rows | ≤ 1,200 |
 
 A range inside the current hour also reads the Hub's open state, so the newest samples
 appear without waiting for the hour to close.
@@ -82,8 +87,8 @@ survive. A response includes `gaps: [{from, to}]` when a tier has no data for a 
 
 ## Chunk record format
 
-Applies to `sample_chunks.data`, `rollup_chunks.data`, `checkpoints.data`, and the R2
-objects, so one codec serves all of them:
+Applies to `sample_chunks.data`, `rollup_chunks.data`, and `checkpoints.data`, so one
+codec serves all of them:
 
 - Version byte at offset 0, then a header that lists the fields and their offsets and
   widths. A reader that does not know the version refuses the chunk.
@@ -94,27 +99,22 @@ objects, so one codec serves all of them:
   column.
 - A chunk is written whole. There is no partial update and no per-bucket upsert, so the
   writer never has to merge with what D1 already holds.
-- D1 limits: 2 MB per row. An hour of raw samples at the 10 s cap is about 45 KB; a day
-  of `5m` buckets is about 60 KB; a month of `1h` buckets is about 150 KB.
+- D1 limits: 2 MB per row. At the bench cadence, an hour of raw samples is about 14 KB,
+  a day of `5m` buckets is about 66 KB, and a month of `1h` buckets is about 170 KB.
 
-## R2 layout
+## 1-hour D1 layout
 
-- `hist/{server_id}/{yyyy-mm-dd}.bin` — 24 hourly buckets for one UTC day, written once
-  when the day closes.
-- `hist/{server_id}/{yyyy-mm}.bin` — the same records for one UTC month, written once
-  when the month closes.
-- A read for more than a year prefers the monthly object and falls back to daily objects.
-- Objects are immutable once written. Cache them in the Workers Cache API for an hour.
-- R2 operations: six servers write 6 daily and 6 monthly objects on the days they close,
-  well inside 1 million free Class A operations per month.
+- One `rollup_chunks` row per server per UTC month, with `resolution = '1h'` and
+  `chunk_ts` set to the month start.
+- The row contains up to 744 hourly buckets and is written once when the month closes.
+- The open month stays in the Hub's memory and checkpoint, just like the open `5m` day.
+- A 5-year read loads the monthly rows in range plus the checkpoint's open month: about
+  60 D1 rows per server, regardless of the number of hourly buckets decoded.
 
 ## Failure behavior
 
 - If a D1 write fails, the open state stays in the Hub's memory and the next tick retries.
   The checkpoint interval bounds what a second failure can lose.
-- If an R2 write fails, the `1h` row stays in `rollup_chunks` and is retried on the next
-  hour. It is deleted only after the R2 object is confirmed, which `history_state` tracks
-  per server.
 - A read that spans tiers stitches by timestamp and never returns a gap silently.
 
 ## Migration from the old project

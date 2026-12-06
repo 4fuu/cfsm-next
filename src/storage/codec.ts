@@ -130,14 +130,10 @@ export function utcDayStart(ts: number): number {
   return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
 }
 
-export function chunkKey(serverId: string, ts: number): string {
-  if (!serverId || serverId.includes('/')) throw new TypeError('server_id must be non-empty and cannot contain "/"');
-  return `hist/${serverId}/${new Date(utcDayStart(ts)).toISOString().slice(0, 10)}.bin`;
-}
-
-export function monthKey(serverId: string, ts: number): string {
-  if (!serverId || serverId.includes('/')) throw new TypeError('server_id must be non-empty and cannot contain "/"');
-  return `hist/${serverId}/${new Date(ts).toISOString().slice(0, 7)}.bin`;
+export function utcMonthStart(ts: number): number {
+  if (!Number.isFinite(ts)) throw new TypeError('ts must be finite');
+  const date = new Date(ts);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
 }
 
 function encodeValue(view: DataView, bytes: Uint8Array, offset: number, definition: FieldDefinition, value: ChunkValue): void {

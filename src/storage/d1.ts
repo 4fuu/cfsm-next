@@ -26,13 +26,6 @@ export interface CheckpointRow {
   data: Uint8Array;
 }
 
-export interface HistoryStateRow {
-  server_id: string;
-  checkpoint_ts: number;
-  r2_written_through: number;
-  r2_confirmed_through: number;
-}
-
 export interface SqlStatement {
   sql: string;
   params: D1Value[];
@@ -56,13 +49,6 @@ CREATE TABLE IF NOT EXISTS rollup_chunks (
   PRIMARY KEY (server_id, resolution, chunk_ts)
 ) WITHOUT ROWID;
 
-CREATE TABLE IF NOT EXISTS history_state (
-  server_id TEXT PRIMARY KEY,
-  checkpoint_ts INTEGER NOT NULL,
-  r2_written_through INTEGER NOT NULL,
-  r2_confirmed_through INTEGER NOT NULL
-) WITHOUT ROWID;
-
 CREATE TABLE IF NOT EXISTS checkpoints (
   server_id TEXT PRIMARY KEY,
   ts INTEGER NOT NULL,
@@ -80,7 +66,7 @@ export async function createHistorySchema(db: D1Database): Promise<void> {
 }
 
 function statements<T>(
-  table: 'sample_chunks' | 'rollup_chunks' | 'checkpoints' | 'history_state',
+  table: 'sample_chunks' | 'rollup_chunks' | 'checkpoints',
   rows: readonly T[],
   columns: readonly string[],
   conflict: string,
@@ -106,10 +92,8 @@ function statements<T>(
 const SAMPLE_CHUNK_COLUMNS = ['server_id', 'chunk_ts', 'n', 'data'] as const;
 const ROLLUP_CHUNK_COLUMNS = ['server_id', 'resolution', 'chunk_ts', 'n', 'data'] as const;
 const CHECKPOINT_COLUMNS = ['server_id', 'ts', 'data'] as const;
-const STATE_COLUMNS = ['server_id', 'checkpoint_ts', 'r2_written_through', 'r2_confirmed_through'] as const;
-
 function chunkConflict(columns: readonly string[]): string {
-  const keys = columns.includes('checkpoint_ts') || !columns.includes('chunk_ts')
+  const keys = !columns.includes('chunk_ts')
     ? ['server_id']
     : columns.includes('resolution') ? ['server_id', 'resolution', 'chunk_ts'] : ['server_id', 'chunk_ts'];
   const updates = columns.filter((column) => !keys.includes(column)).map((column) => `${column} = excluded.${column}`).join(', ');
@@ -126,10 +110,6 @@ export function rollupChunkStatements(rows: readonly RollupChunkRow[], mode: 'up
 
 export function checkpointStatements(rows: readonly CheckpointRow[]): SqlStatement[] {
   return statements('checkpoints', rows, CHECKPOINT_COLUMNS, chunkConflict(CHECKPOINT_COLUMNS), (row) => [row.server_id, row.ts, row.data], 'upsert');
-}
-
-export function historyStateStatements(rows: readonly HistoryStateRow[]): SqlStatement[] {
-  return statements('history_state', rows, STATE_COLUMNS, chunkConflict(STATE_COLUMNS), (row) => [row.server_id, row.checkpoint_ts, row.r2_written_through, row.r2_confirmed_through], 'upsert');
 }
 
 async function run(db: D1Database, sql: readonly SqlStatement[]): Promise<void> {
@@ -150,17 +130,8 @@ export async function writeCheckpoints(db: D1Database, rows: readonly Checkpoint
   await run(db, checkpointStatements(rows));
 }
 
-export async function writeHistoryState(db: D1Database, rows: readonly HistoryStateRow[]): Promise<void> {
-  await run(db, historyStateStatements(rows));
-}
-
 export async function readCheckpoint(db: D1Database, serverId: string): Promise<CheckpointRow | null> {
   const row = await db.prepare('SELECT server_id, ts, data FROM checkpoints WHERE server_id = ?').bind(serverId).first<CheckpointRow>();
-  return row ?? null;
-}
-
-export async function readHistoryState(db: D1Database, serverId: string): Promise<HistoryStateRow | null> {
-  const row = await db.prepare('SELECT server_id, checkpoint_ts, r2_written_through, r2_confirmed_through FROM history_state WHERE server_id = ?').bind(serverId).first<HistoryStateRow>();
   return row ?? null;
 }
 

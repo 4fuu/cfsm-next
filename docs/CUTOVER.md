@@ -29,8 +29,8 @@ something deployed to finish its verification says so in its report and stops th
 
 ## Steps
 
-1. **Create resources.** A new D1 database `cfsm-next-db` and an R2 bucket
-   `cfsm-next-history` in the same account. A new Worker `cfsm-next`.
+1. **Create resources.** A new D1 database `cfsm-next-db` in the same account. A new
+   Worker `cfsm-next`. History uses D1 only.
 2. **Set secrets.** `API_SECRET` on the new Worker, equal to the value the installed
    agents already use, so no agent change is needed. The value lives in the Amp secret
    `CFSM_API_SECRET` (project `4fu/cfsm-next` and personal scope).
