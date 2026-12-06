@@ -138,8 +138,7 @@ number it reached and why, rather than relaxing the limit.
 | JS for the dashboard, compressed | ≤ 10 KB |
 | CSS, compressed | ≤ 6 KB |
 | Requests before first paint of real data | 1 (the HTML; nothing else may block it) |
-| Font files | ≤ 1 |
-| Font bytes, compressed | ≤ 10 KB |
+| Font files | ≤ 1, subset to Latin, ≤ 10 KB total |
 | Layout shift | < 0.01 |
 | Long tasks on load | 0 |
 
