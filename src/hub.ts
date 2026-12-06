@@ -38,7 +38,8 @@ interface BrowserAttachment {
 
 type Attachment = AgentAttachment | BrowserAttachment;
 
-const ALARM_MS = 30_000;
+const ALARM_MS = 300_000;
+const SERVER_METADATA_FLUSH_MS = 3_600_000;
 
 function emptyState(server: StoredServer): LiveState {
   return { server, metrics: normalizeMetrics({}), agentVersion: '', lastUpdated: 0, lastSeenTs: server.last_seen_ts, latencyWindow: [] };
@@ -59,7 +60,6 @@ export class Hub extends DurableObject<Env> {
   private d1Counters: D1Counters;
   private durableObjectRequests = 0;
   private pendingServerTimes = new Map<string, { lastSampleTs: number; lastSeenTs: number }>();
-  private pendingCorrections = new Map<string, { rx: boolean; tx: boolean }>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -184,18 +184,20 @@ export class Hub extends DurableObject<Env> {
     const state = this.states.get(report.id);
     if (!state) throw new IngestError(404, 'server_not_found', 'Server not found');
     if (report.correctionAck) {
-      const pending = this.pendingCorrections.get(report.id) ?? { rx: false, tx: false };
+      const updates: string[] = [];
       if (report.rxCorrection !== undefined) {
         if (state.server.rx_correction !== report.rxCorrection) throw new IngestError(400, 'invalid_correction', 'Traffic correction mismatch');
-        state.server.rx_correction = null;
-        pending.rx = true;
+        updates.push('rx_correction = NULL');
       }
       if (report.txCorrection !== undefined) {
         if (state.server.tx_correction !== report.txCorrection) throw new IngestError(400, 'invalid_correction', 'Traffic correction mismatch');
-        state.server.tx_correction = null;
-        pending.tx = true;
+        updates.push('tx_correction = NULL');
       }
-      this.pendingCorrections.set(report.id, pending);
+      if (updates.length > 0) {
+        await this.countedDb.prepare(`UPDATE servers SET ${updates.join(', ')} WHERE id = ?`).bind(report.id).run();
+        if (report.rxCorrection !== undefined) state.server.rx_correction = null;
+        if (report.txCorrection !== undefined) state.server.tx_correction = null;
+      }
       this.broadcastChanged([report.id]);
       return { state, correction: true };
     }
@@ -223,21 +225,17 @@ export class Hub extends DurableObject<Env> {
     return { state, correction: false };
   }
 
-  private async flushServerMetadata(): Promise<void> {
+  private async flushServerMetadata(now: number): Promise<void> {
+    const lastFlush = Number(this.meta('last_server_metadata_flush') ?? 0);
+    if (now - lastFlush < SERVER_METADATA_FLUSH_MS) return;
     const statements: D1PreparedStatement[] = [];
     for (const [id, times] of this.pendingServerTimes) {
       statements.push(this.countedDb.prepare('UPDATE servers SET last_sample_ts = ?, last_seen_ts = ? WHERE id = ?').bind(times.lastSampleTs, times.lastSeenTs, id));
     }
-    for (const [id, correction] of this.pendingCorrections) {
-      const updates: string[] = [];
-      if (correction.rx) updates.push('rx_correction = NULL');
-      if (correction.tx) updates.push('tx_correction = NULL');
-      if (updates.length > 0) statements.push(this.countedDb.prepare(`UPDATE servers SET ${updates.join(', ')} WHERE id = ?`).bind(id));
-    }
     if (statements.length === 0) return;
     await this.countedDb.batch(statements);
     this.pendingServerTimes.clear();
-    this.pendingCorrections.clear();
+    this.setMeta('last_server_metadata_flush', String(now));
   }
 
   override async alarm(): Promise<void> {
@@ -245,7 +243,7 @@ export class Hub extends DurableObject<Env> {
       await this.ensureLoaded();
       const now = Date.now();
       await this.writer.tick(now);
-      await this.flushServerMetadata();
+      await this.flushServerMetadata(now);
     } catch (error) {
       console.warn('[hub] alarm maintenance failed', error instanceof Error ? error.message : String(error));
     } finally {
