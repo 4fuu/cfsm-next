@@ -1198,7 +1198,8 @@ export function mount(canvas, opts = {}) {
 
   // Laid out to the canvas's own box, and again whenever that box changes size --
   // the window resizing, or the page around an embedded canvas reflowing.
-  let running = !document.hidden && !reducedMotion.matches;
+  let paused = Boolean(opts.paused);
+  let running = !document.hidden && !reducedMotion.matches && !paused;
   let sized = "";
   const resize = () => {
     // opts.maxDpr: a number, or a function read on each resize (say 1 on a phone)
@@ -1285,7 +1286,7 @@ export function mount(canvas, opts = {}) {
   let drawnAt = 0;
   let raf = 0;
   const syncMotion = () => {
-    const next = !document.hidden && !reducedMotion.matches;
+    const next = !document.hidden && !reducedMotion.matches && !paused;
     if (next === running) return;
     running = next;
     if (running) {
@@ -1314,6 +1315,7 @@ export function mount(canvas, opts = {}) {
     simulate(sec, dt = 1 / 60) { for (let t = 0; t < sec; t += dt) advance(dt, false); drawScene(time); },
     debug() { return ghosts.map((g) => ({ k: g.kind, x: g.x | 0, y: g.y | 0, mood: g.mood || "wander", vis: +g.vis.toFixed(2) })); },
     measure,
+    setPaused(value) { paused = Boolean(value); syncMotion(); },
     /** Draw right now, so a view transition captures the new theme. */
     redraw() { drawScene(time); },
     /** setTheme(light, { duration }) → Promise: with a duration (ms) the scene itself blends to the new

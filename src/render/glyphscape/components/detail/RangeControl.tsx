@@ -155,17 +155,17 @@ export function RangeControl({ window, value, onChange, label, inset }: {
     <div
       ref={track}
       data-range-control
-      className="relative h-5 shrink-0 touch-none select-none"
+      className="relative h-11 shrink-0 touch-none select-none sm:h-5"
       style={{ marginLeft: inset.left, marginRight: inset.right }}
     >
       {/* The track: clear, edged in the grid's hairline. */}
-      <div className="absolute inset-0 rounded-[3px] border border-border" />
+      <div className="absolute inset-x-0 inset-y-2.5 rounded-[3px] border border-border sm:inset-y-0" />
       {/* The stretch in view, in the theme's accent; dragged, it pans. */}
       <div
         aria-hidden
         onPointerDown={grab("move")}
         {...pointer}
-        className={`absolute inset-y-0 bg-accent ${draft ? "cursor-grabbing" : "cursor-grab"}`}
+        className={`absolute inset-y-2.5 bg-accent sm:inset-y-0 ${draft ? "cursor-grabbing" : "cursor-grab"}`}
         style={{ left: at(range[0]), right: `calc(100% - ${at(range[1])})` }}
       />
       {handle("from", range[0], t("缩放起点"))}

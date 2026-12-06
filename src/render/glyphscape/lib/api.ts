@@ -214,6 +214,9 @@ export interface UseCfsmNodesParams {
   onWsTimeout: () => void
   /** The UI language: nodes carry carrier names in it (route labels), so a switch re-maps them. */
   lang?: string
+  /** Server-rendered state. Hydration starts from these nodes without refetching. */
+  initialNodes?: Node[] | null
+  initialServers?: Server[] | null
 }
 
 /** Back on the homepage after a detail page open this long, the snapshot is fetched again. */
@@ -228,15 +231,18 @@ export function useCfsmNodes({
   onAuthError,
   onTurnstileError,
   onWsTimeout,
-  lang
+  lang,
+  initialNodes = null,
+  initialServers = null
 }: UseCfsmNodesParams) {
-  const [nodes, setNodes] = useState<Node[] | null>(null)
+  const [nodes, setNodes] = useState<Node[] | null>(initialNodes)
   /** A message key or the server's own text: render it through `t`. */
   const [error, setError] = useState<string | null>(null)
-  const [wsConnected, setWsConnected] = useState(false)
+  const [wsConnected, setWsConnected] = useState(Boolean(initialNodes))
+  const [lastUpdateAt, setLastUpdateAt] = useState(() => initialNodes?.reduce((latest, node) => Math.max(latest, node.last_seen * 1000), 0) ?? 0)
 
-  const serversRef = useRef<Server[]>([])
-  const previousNodesRef = useRef<Map<string, Node>>(new Map())
+  const serversRef = useRef<Server[]>(initialServers ?? initialNodes?.map((node) => node.cfsmServer) ?? [])
+  const previousNodesRef = useRef<Map<string, Node>>(new Map((initialNodes ?? []).map((node) => [node.id, node])))
   const wsManagerRef = useRef<CfsmWsManager | null>(null)
   const configByBaseRef = useRef<Map<string, SiteConfig | null>>(new Map())
 
@@ -255,6 +261,7 @@ export function useCfsmNodes({
     const reused = reuseNodes(previousNodesRef.current, mapped)
     previousNodesRef.current = new Map(reused.map((n) => [n.id, n]))
     sample(reused, Date.now())
+    setLastUpdateAt(reused.reduce((latest, node) => Math.max(latest, node.last_seen * 1000), 0))
     setNodes(reused)
   }, [primaryConfig])
 
@@ -323,6 +330,7 @@ export function useCfsmNodes({
     }
 
     const timeoutMinutes = Number(primaryConfig?.frontend_ws_timeout_minutes ?? 0)
+    const multi = new Set(list.map((server) => server._apiBase || '')).size > 1
     if (singleNodeId) {
       const targetServer = list.find((s) => (s._uid || s.id) === singleNodeId || s.id === singleNodeId)
       if (targetServer) {
@@ -332,7 +340,8 @@ export function useCfsmNodes({
               baseUrl: targetServer._apiBase || '',
               scope: 'single',
               ids: [targetServer.id],
-              serverId: targetServer.id
+              serverId: targetServer.id,
+              multi
             }
           ],
           timeoutMinutes
@@ -351,7 +360,8 @@ export function useCfsmNodes({
     const targets = Array.from(grouped.entries()).map(([baseUrl, ids]) => ({
       baseUrl,
       scope: 'all' as const,
-      ids
+      ids,
+      multi
     }))
     if (targets.length > 0) {
       wsManagerRef.current.start(targets, timeoutMinutes)
@@ -368,6 +378,10 @@ export function useCfsmNodes({
       lastRun.current = null
       wsManagerRef.current?.stop()
       return
+    }
+    if (initialNodes) {
+      startWsForServers(initialServers ?? initialNodes.map((node) => node.cfsmServer), openNodeId)
+      return () => wsManagerRef.current?.stop()
     }
     const prev = lastRun.current
     const now = Date.now()
@@ -392,7 +406,7 @@ export function useCfsmNodes({
 
   // If user opens a direct link #/server/<id> and it needs fresh server detail metadata, fetch /api/server once on route open
   useEffect(() => {
-    if (!ready || !openNodeId) return
+    if (!ready || !openNodeId || initialNodes) return
     const existing = serversRef.current.find((s) => (s._uid || s.id) === openNodeId || s.id === openNodeId)
     if (!existing) return
     let cancelled = false
@@ -423,5 +437,5 @@ export function useCfsmNodes({
     if (loaded) startWsForServers(loaded, openNodeId)
   }, [loadSnapshot, startWsForServers, openNodeId])
 
-  return { nodes, error, wsConnected, resumeWs, reloadNow }
+  return { nodes, error, wsConnected, lastUpdateAt, resumeWs, reloadNow }
 }

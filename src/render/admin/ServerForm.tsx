@@ -90,7 +90,7 @@ export function ServerForm({ lang, draft, errors, pending, host, apiSecret, serv
           <Button type="submit" variant="primary" disabled={pending}>{pending ? t(lang, 'saving') : t(lang, 'save')}</Button>
         </div>
       </form>
-      {server && apiSecret && <InstallCommand lang={lang} host={host} secret={apiSecret} server={server} />}
+      {server && <InstallCommand lang={lang} host={host} secret={apiSecret} server={server} />}
     </div>
   )
 }

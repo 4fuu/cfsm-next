@@ -59,6 +59,7 @@ export type MountOptions = {
   maxDpr?: number | (() => number)
   /** [patch] false: no re-measuring on scroll or every 30 frames; the host calls measure(). */
   autoMeasure?: boolean
+  paused?: boolean
 }
 
 export type PondInstance = {
@@ -67,6 +68,7 @@ export type PondInstance = {
   canvas: HTMLCanvasElement
   feed(x: number, y: number): void
   measure(): void
+  setPaused(paused: boolean): void
   setTheme(isLight: boolean, at?: { x: number; y: number }): void
   destroy(): void
 }

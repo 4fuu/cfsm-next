@@ -14,7 +14,7 @@ import { Plot, type Row, type Series, type TimeAxis, type ValueAxis } from "./Pl
 // readout to say what it was.
 const band = (key: string, color: string): Series => ({ kind: "band", key, fill: color, fillOpacity: 0.12, stroke: color, strokeOpacity: 0.3 })
 
-const netKeys = () => [{ label: t("下行"), color: "var(--color-rx)" }, { label: t("上行"), color: "var(--color-tx)" }]
+const netKeys = () => [{ label: t("下行"), color: "var(--rx)" }, { label: t("上行"), color: "var(--tx)" }]
 
 // The panels share one cursor: their widths are unified so that a CPU spike
 // and the network burst behind it sit at the same x, and the cursor in each
@@ -276,8 +276,8 @@ const CpuPanel = memo(function CpuPanel({ d }: { d: Draw }) {
   const [readout, onActive] = useReadout(d, cpuText)
   const value = useMemo(() => valueAxis(d.axes.cpu, percentTick, d.narrow), [d.axes.cpu, d.narrow])
   const series = useMemo((): Series[] => [
-    band("cpu_band", "var(--color-ink)"),
-    { kind: "line", key: "cpu", stroke: "var(--color-ink)", solo: d.solo.has("cpu") },
+    band("cpu_band", "var(--ink)"),
+    { kind: "line", key: "cpu", stroke: "var(--ink)", solo: d.solo.has("cpu") },
   ], [d.solo])
   return (
     <Panel title={d.peak.cpu === null ? "CPU" : `CPU · ${t("峰值")} ${pct(d.peak.cpu.toFixed(1))}`} readout={readout}>
@@ -299,15 +299,15 @@ const MemoryPanel = memo(function MemoryPanel({ d }: { d: Draw }) {
   const value = useMemo(() => valueAxis(d.axes.mem, unitTick(d.axes.mem.domain[1]), d.narrow), [d.axes.mem, d.narrow])
   const dash = d.dense ? undefined : "5 3"
   const series = useMemo((): Series[] => [
-    { kind: "area", key: "mem_used", stroke: "var(--color-chart-1)", fillOpacity: 0.15, solo: d.solo.has("mem_used") },
-    ...(d.has.swap ? [{ kind: "line", key: "swap_used", stroke: "var(--color-chart-3)", dash, solo: d.solo.has("swap_used") } as Series] : []),
+    { kind: "area", key: "mem_used", stroke: "var(--chart-1)", fillOpacity: 0.15, solo: d.solo.has("mem_used") },
+    ...(d.has.swap ? [{ kind: "line", key: "swap_used", stroke: "var(--chart-3)", dash, solo: d.solo.has("swap_used") } as Series] : []),
   ], [d.solo, d.has.swap, dash])
   return (
     <Panel
       title={`${t("内存")} · ${bytes(d.memTotal)}${d.has.swap ? ` · Swap ${bytes(d.swapTotal)}` : ""}`}
       keys={d.has.swap ? [
-        { label: t("内存"), color: "var(--color-chart-1)" },
-        { label: "Swap", color: "var(--color-chart-3)", dash },
+        { label: t("内存"), color: "var(--chart-1)" },
+        { label: "Swap", color: "var(--chart-3)", dash },
       ] : undefined}
       readout={readout}
     >
@@ -335,10 +335,10 @@ const NetworkPanel = memo(function NetworkPanel({ d }: { d: Draw }) {
   const value = useMemo(() => valueAxis(d.axes.rate, d.narrow ? rateTickNarrow : rateTick, d.narrow, "log"), [d.axes.rate, d.narrow])
   // Water for what comes in, the koi's red for what goes out.
   const series = useMemo((): Series[] => [
-    band("rx_band", "var(--color-rx)"),
-    band("tx_band", "var(--color-tx)"),
-    { kind: "line", key: "rx", stroke: "var(--color-rx)", solo: d.solo.has("rx") },
-    { kind: "line", key: "tx", stroke: "var(--color-tx)", solo: d.solo.has("tx") },
+    band("rx_band", "var(--rx)"),
+    band("tx_band", "var(--tx)"),
+    { kind: "line", key: "rx", stroke: "var(--rx)", solo: d.solo.has("rx") },
+    { kind: "line", key: "tx", stroke: "var(--tx)", solo: d.solo.has("tx") },
   ], [d.solo])
   return (
     <Panel title={d.peak.net ? `${t("网络")} · ${t("峰值")} ↓ ${rate(d.peak.net.rx)} ↑ ${rate(d.peak.net.tx)}` : t("网络")} keys={netKeys()} readout={readout}>
@@ -360,7 +360,7 @@ const DiskPanel = memo(function DiskPanel({ d }: { d: Draw }) {
     return valueAxis(disk, unitTick(disk.domain[1]), d.narrow)
   }, [d.diskTotal, d.narrow])
   const series = useMemo((): Series[] => [
-    { kind: "area", key: "disk_used", stroke: "var(--color-chart-4)", fillOpacity: 0.15, solo: d.solo.has("disk_used") },
+    { kind: "area", key: "disk_used", stroke: "var(--chart-4)", fillOpacity: 0.15, solo: d.solo.has("disk_used") },
   ], [d.solo])
   return (
     <Panel title={`${t("硬盘")} · ${bytes(d.diskTotal)}`} readout={readout}>
@@ -379,17 +379,17 @@ const CountsPanel = memo(function CountsPanel({ d }: { d: Draw }) {
   const procs = dense ? undefined : "2 3"
   const value = useMemo(() => valueAxis(d.axes.counts, countTick, d.narrow), [d.axes.counts, d.narrow])
   const series = useMemo((): Series[] => [
-    { kind: "line", key: "tcp", stroke: "var(--color-chart-1)", solo: d.solo.has("tcp") },
-    { kind: "line", key: "udp", stroke: "var(--color-chart-3)", dash: udp, solo: d.solo.has("udp") },
-    { kind: "line", key: "procs", stroke: "var(--color-ink)", dash: procs, solo: d.solo.has("procs") },
+    { kind: "line", key: "tcp", stroke: "var(--chart-1)", solo: d.solo.has("tcp") },
+    { kind: "line", key: "udp", stroke: "var(--chart-3)", dash: udp, solo: d.solo.has("udp") },
+    { kind: "line", key: "procs", stroke: "var(--ink)", dash: procs, solo: d.solo.has("procs") },
   ], [d.solo, udp, procs])
   return (
     <Panel
       title={t("连接与进程")}
       keys={[
-        { label: "TCP", color: "var(--color-chart-1)" },
-        { label: "UDP", color: "var(--color-chart-3)", dash: udp },
-        { label: t("进程"), color: "var(--color-ink)", dash: procs },
+        { label: "TCP", color: "var(--chart-1)" },
+        { label: "UDP", color: "var(--chart-3)", dash: udp },
+        { label: t("进程"), color: "var(--ink)", dash: procs },
       ]}
       readout={readout}
     >

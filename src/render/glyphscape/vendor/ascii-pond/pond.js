@@ -716,13 +716,14 @@ export function mount(target, options = {}) {
   const onOsTheme = () => { if (themeMode === "auto") renderer.setTheme(prefersLight.matches); };
 
   let last = performance.now(), acc = 0, wakeAcc = 0, measured = 0;
-  let running = !document.hidden && !reducedMotion.matches, stale = false, inView = true;
+  let paused = Boolean(o.paused);
+  let running = !document.hidden && !reducedMotion.matches && !paused, stale = false, inView = true;
   // [patch] When the last frame was drawn, for the `fps` cap, and the pending frame, so it can be cancelled.
   let drawnAt = 0, raf = 0;
   // Copy moves under a fixed pond on scroll: re-measure on the next frame, not the next periodic one.
   const onScroll = () => { stale = true; };
   const syncMotion = () => {
-    const next = !document.hidden && !reducedMotion.matches;
+    const next = !document.hidden && !reducedMotion.matches && !paused;
     if (next === running) return;
     running = next;
     if (running) {
@@ -745,6 +746,7 @@ export function mount(target, options = {}) {
     pond, renderer, canvas,
     feed: (x, y) => pond.feed(x, y),
     measure,
+    setPaused(value) { paused = Boolean(value); syncMotion(); },
     /** Switch theme; with `at` ({ x, y } in canvas pixels) as a circular wipe from there. */
     setTheme(isLight, at) {
       themeMode = isLight ? "light" : "dark";

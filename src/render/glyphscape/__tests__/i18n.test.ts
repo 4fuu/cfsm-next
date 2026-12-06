@@ -3,11 +3,14 @@ import { afterEach, describe, expect, it } from "vitest"
 import { buildNodeProbeLines, pingBlockHeight } from "@/components/CardPing"
 import { serverToNode } from "@/lib/cfsmAdapter"
 import type { Server } from "@/types/cfsm"
-import { browserLang, resolveLang, setLang, t } from "@/lib/i18n"
+import { browserLang, registerLocale, resolveLang, setLang, t } from "@/lib/i18n"
 import { carrierName, shortRouteLabel } from "@/lib/routeType"
 import en from "@/locales/en"
 import zhTW from "@/locales/zh-TW"
 import { scan } from "./i18nScan"
+
+registerLocale("en", en)
+registerLocale("zh-TW", zhTW)
 
 describe("i18n", () => {
   afterEach(() => setLang("zh"))

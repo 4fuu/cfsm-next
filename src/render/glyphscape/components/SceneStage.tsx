@@ -14,11 +14,12 @@ const EASE = "cubic-bezier(0.37, 0, 0.63, 1)"
  * `.isolate` wrapper so `:has(> .realm)` keeps matching, while cross-fading a
  * snapshot of the outgoing canvas across scene switches (`pond` <-> `wraith` <-> `off`).
  */
-export function SceneStage({ hostRef, scene, feed, fish }: {
+export function SceneStage({ hostRef, scene, feed, fish, paused = false }: {
   hostRef: RefObject<HTMLDivElement | null>
   scene: SceneChoice
   feed: boolean
   fish: Fish
+  paused?: boolean
 }) {
   const [rendered, setRendered] = useState<SceneChoice>(scene)
   const [mounted, setMounted] = useState(false)
@@ -71,7 +72,7 @@ export function SceneStage({ hostRef, scene, feed, fish }: {
 
   return (
     <>
-      {rendered === "wraith" ? <Realm /> : rendered === "pond" ? <Pond feed={feed} fish={fish} /> : null}
+      {rendered === "wraith" ? <Realm paused={paused} /> : rendered === "pond" ? <Pond feed={feed} fish={fish} paused={paused} /> : null}
       <div ref={stillHostRef} className="pointer-events-none absolute inset-0 -z-1" aria-hidden />
     </>
   )

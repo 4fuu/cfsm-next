@@ -1,20 +1,21 @@
-import { useContext, useSyncExternalStore } from "react"
+import { lazy, Suspense, useContext, useSyncExternalStore } from "react"
 
 import { PingConfig, type OpenNode } from "@/components/CardPing"
 import { EmptyState } from "@/components/EmptyState"
 import { Flag } from "@/components/Flag"
 import { SearchIcon, ServerIcon } from "@/components/icons"
 import { NodeCard } from "@/components/NodeCard"
-import { NodeTable } from "@/components/NodeTable"
 import { Toolbar, type View } from "@/components/Toolbar"
 import type { Node } from "@/lib/api"
+import { mediaQuery } from "@/lib/browser"
 import { countryName } from "@/lib/countries"
 import type { Rates } from "@/lib/cost"
 import { NO_FILTERS, STATUSES, type Filters, type Status } from "@/lib/filter"
 import { t } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 
-const WIDE = matchMedia("(min-width: 1280px)")
+const WIDE = mediaQuery("(min-width: 1280px)")
+const NodeTable = lazy(() => import("@/components/NodeTable").then((module) => ({ default: module.NodeTable })))
 
 function useWide() {
   return useSyncExternalStore(
@@ -23,6 +24,7 @@ function useWide() {
       return () => WIDE.removeEventListener("change", notify)
     },
     () => WIDE.matches,
+    () => false,
   )
 }
 
@@ -78,7 +80,7 @@ export function NodeList({ nodes, groups, ungrouped, group, shown, counts, filte
                 aria-pressed={group === value}
                 onClick={() => onFilters({ ...filters, group: value, region: null })}
                 className={cn(
-                  "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-sm transition-colors max-sm:h-9",
+                  "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-sm transition-colors max-sm:min-h-11",
                   group === value ? "bg-card font-medium shadow-xs" : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -93,7 +95,7 @@ export function NodeList({ nodes, groups, ungrouped, group, shown, counts, filte
             type="button"
             onClick={() => onFilters({ ...filters, region: null })}
             data-tip={t("清除地区筛选")}
-            className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-foreground/50 bg-secondary px-2.5 text-xs text-foreground transition-colors hover:border-foreground/70 max-sm:h-9 max-sm:px-3"
+            className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-foreground/50 bg-secondary px-2.5 text-xs text-foreground transition-colors hover:border-foreground/70 max-sm:min-h-11 max-sm:px-3"
           >
             <Flag code={filters.region} apiBase={regionNodeBase} className="h-2.5 w-3.5 rounded-[2px]" />
             {countryName(filters.region)}
@@ -110,7 +112,7 @@ export function NodeList({ nodes, groups, ungrouped, group, shown, counts, filte
                   aria-pressed={on}
                   onClick={() => onFilters({ ...filters, status: on ? null : key })}
                   className={cn(
-                    "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors max-sm:h-9 max-sm:px-3",
+                    "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors max-sm:min-h-11 max-sm:px-3",
                     on
                       ? "border-foreground/50 bg-secondary text-foreground"
                       : "text-muted-foreground hover:border-ring hover:text-foreground",
@@ -153,12 +155,15 @@ export function NodeList({ nodes, groups, ungrouped, group, shown, counts, filte
         </div>
       ) : view === "table" && wide ? (
         <div onPointerEnter={onPrefetch} onFocus={onPrefetch}>
-          <NodeTable nodes={shown} price={priced} ping={ping} rates={rates} primary={primary} onOpen={onOpen} />
+          <Suspense fallback={<div className="h-72 animate-pulse rounded-xl bg-muted" />}>
+            <NodeTable nodes={shown} price={priced} ping={ping} rates={rates} primary={primary} onOpen={onOpen} />
+          </Suspense>
         </div>
       ) : (
         <div
           className={cn(
-            "grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4",
+            "grid gap-4",
+            shown.length === 5 ? "sm:grid-cols-3 xl:grid-cols-3" : "sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4",
             emptyMode === "compact" ? "items-start" : "items-stretch",
           )}
           onPointerEnter={onPrefetch}

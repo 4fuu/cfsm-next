@@ -145,7 +145,7 @@ export function ChoiceMenu<T extends string>({
                 onPick(item.value, { x: box.left + box.width / 2, y: box.top + box.height / 2 })
               }}
               className={cn(
-                "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors outline-none hover:bg-secondary focus-visible:bg-secondary focus-visible:ring-[3px] focus-visible:ring-ring/50",
+                "flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors outline-none hover:bg-secondary focus-visible:bg-secondary focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-0",
                 value === item.value ? "text-foreground" : "text-muted-foreground",
               )}
             >

@@ -166,7 +166,7 @@ export function AdminShell({ lang, siteTitle, logoUrl, footer, version, section,
         {t(lang, 'admin')}
       </a>
       <header className="relative z-20 mx-auto flex w-full max-w-[1320px] items-center gap-1 px-4 py-4 sm:px-6">
-        <a href="/" className="mr-auto flex min-w-0 items-center gap-2.5 font-semibold transition-opacity hover:opacity-70">
+        <a href="/" className="mr-auto flex min-h-11 min-w-0 items-center gap-2.5 font-semibold transition-opacity hover:opacity-70 sm:min-h-0">
           <img src={logoUrl || LOGO} alt="" className="size-5 shrink-0 rounded-[4px] object-contain" />
           <span className="truncate text-[15px]">{siteTitle}</span>
         </a>

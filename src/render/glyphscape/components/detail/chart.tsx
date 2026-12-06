@@ -30,11 +30,11 @@ export function isDense(rows: { ts: number }[], window: [number, number], plot: 
 // sparse chart, where it reads as a line; a dense one is told apart by colour
 // alone (see `isDense`).
 export const PALETTE = [
-  { stroke: "var(--color-chart-1)", dash: undefined },
-  { stroke: "var(--color-chart-2)", dash: "6 3" },
-  { stroke: "var(--color-chart-3)", dash: "2 3" },
-  { stroke: "var(--color-chart-4)", dash: "10 4 2 4" },
-  { stroke: "var(--color-chart-5)", dash: "1 4" },
+  { stroke: "var(--chart-1)", dash: undefined },
+  { stroke: "var(--chart-2)", dash: "6 3" },
+  { stroke: "var(--chart-3)", dash: "2 3" },
+  { stroke: "var(--chart-4)", dash: "10 4 2 4" },
+  { stroke: "var(--chart-5)", dash: "1 4" },
 ]
 
 /** One width for every value axis on the page, so all plot areas start at the same x. */

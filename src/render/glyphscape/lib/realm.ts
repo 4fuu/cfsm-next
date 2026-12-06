@@ -82,7 +82,11 @@ export function preloadRealm() {
  * Put away by the visitor, it is only hidden: brought back, it carries on where
  * it was. It sizes itself to the canvas and pauses while scrolled out of sight.
  */
-export function startRealm(canvas: HTMLCanvasElement): () => void {
+export function setRealmPaused(paused: boolean) {
+  sky?.setPaused(paused)
+}
+
+export function startRealm(canvas: HTMLCanvasElement, paused = false): () => void {
   let stopped = false
   let unfollow = () => {}
   void loadEngine().then(({ mount }) => {
@@ -92,6 +96,7 @@ export function startRealm(canvas: HTMLCanvasElement): () => void {
       leftTree: false,
       fps: SCENE_FPS,
       maxDpr: sceneDpr,
+      paused,
     })
     const started = sky
     if (canvas.parentElement) unfollow = followLayout(canvas.parentElement, () => started.measure())

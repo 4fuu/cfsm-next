@@ -1,3 +1,4 @@
+import { HISTORY_RANGES } from "../../../shared/types.ts"
 import { t, tk } from "./i18n.ts"
 
 const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"]
@@ -196,16 +197,12 @@ export function windows(days: number): { hours: number; label: string }[] {
   }))
 }
 
-const CFSM_SHORT_WINDOWS = [0.167, 0.5, 1, 6, 12, 24] as const
-const CFSM_LONG_WINDOWS = [0.167, 0.5, 1, 6, 12, 24, 48, 96, 168] as const
-
-export function cfsmWindows(allowLong: boolean): { hours: number; label: string }[] {
-  const list = allowLong ? CFSM_LONG_WINDOWS : CFSM_SHORT_WINDOWS
-  return list.map((hours) => {
-    if (hours === 0.167) return { hours, label: t("{n} 分钟", { n: 10 }) }
-    if (hours === 0.5) return { hours, label: t("{n} 分钟", { n: 30 }) }
+export function cfsmWindows(_allowLong: boolean): { hours: number; label: string }[] {
+  return HISTORY_RANGES.map(({ hours }) => {
+    if (hours < 1) return { hours, label: t("{n} 分钟", { n: Math.round(hours * 60) }) }
     if (hours < 24) return { hours, label: t("{n} 小时", { n: hours }) }
-    return { hours, label: t("{n} 天", { n: hours / 24 }) }
+    if (hours < 8760) return { hours, label: t("{n} 天", { n: hours / 24 }) }
+    return { hours, label: t("{n} 年", { n: hours / 8760 }) }
   })
 }
 
@@ -394,13 +391,13 @@ function rungTicks(bottom: number, top: number): number[] {
  * above its floor keeps the whole decade, or an idle line's noise would fill
  * the panel.
  */
-export function snugRateAxis(low: number, high: number): { domain: [number, number]; ticks: number[] } {
+export function snugRateAxis(low: number, high: number, narrow = false): { domain: [number, number]; ticks: number[] } {
   const [bottom, top] = rateRungs(low, high)
   const below = rung(top - 1)
   const times = top - 1 > bottom ? [2, 5].find((k) => below * k >= high * 1.1) : undefined
   if (times === undefined) return rateAxis(low, high)
   const ticks = rungTicks(bottom, top - 1)
-  return { domain: [rung(bottom), below * times], ticks: times === 5 && !narrowScreen() ? [...ticks, below * 5] : ticks }
+  return { domain: [rung(bottom), below * times], ticks: times === 5 && !narrow ? [...ticks, below * 5] : ticks }
 }
 
 /**
@@ -451,10 +448,6 @@ export function rollingMean(values: (number | null)[], window: number): (number 
     return near.length ? near.reduce((a, b) => a + b, 0) / near.length : v
   })
 }
-
-// A phone's chart is short enough that the extra tick five times a rung sits on
-// the rung beneath it. Read at call time; the node tests run without a window.
-const narrowScreen = () => typeof matchMedia === "function" && matchMedia("(max-width: 639px)").matches
 
 /** The middle of a sorted copy, the mean of the middle pair for an even count. */
 function median(values: number[]): number {

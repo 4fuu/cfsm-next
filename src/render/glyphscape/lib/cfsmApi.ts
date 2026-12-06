@@ -1,15 +1,16 @@
+import { HISTORY_RANGES, type HistoryPoint, type HistoryResponse, type LiveServer, type ServersResponse as WireServersResponse } from '../../../shared/types.ts'
 import type {
   GlyphscapeThemeOptions,
   HistoryMetricRow,
   Server,
-  ServersResponse,
   SiteConfig
 } from '@/types/cfsm'
 import { getApiBases } from './cfsmConfig'
-import { clearTurnstileCache, httpRequest, setTurnstileToken, type RequestOptions } from './cfsmHttp'
+import { liveServerToServer } from './live'
+import { clearTurnstileCache, httpRequest, setTurnstileToken, type HttpResponse, type RequestOptions } from './cfsmHttp'
 
-export const ALLOWED_HISTORY_HOURS = [0.167, 0.5, 1, 6, 12, 24, 48, 96, 168] as const
-export type AllowedHours = (typeof ALLOWED_HISTORY_HOURS)[number]
+export const ALLOWED_HISTORY_HOURS = HISTORY_RANGES.map((range) => range.hours) as readonly number[]
+export type AllowedHours = number
 
 export function isAllowedHours(val: number): val is AllowedHours {
   return (ALLOWED_HISTORY_HOURS as readonly number[]).includes(val)
@@ -120,7 +121,7 @@ export async function verifyTurnstileToken(token: string, options: RequestOption
 }
 
 export interface AggregatedServersResult {
-  perBase: Array<{ baseUrl: string; data: ServersResponse | null; error?: string; status: number; corsError?: boolean }>
+  perBase: Array<{ baseUrl: string; data: WireServersResponse | null; error?: string; status: number; corsError?: boolean }>
   servers: Server[]
 }
 
@@ -132,7 +133,7 @@ export async function fetchAllServers(
   const multi = bases.length > 1
   const perBase = await Promise.all(
     bases.map(async (baseUrl) => {
-      const res = await httpRequest<ServersResponse>('GET', baseUrl, '/api/servers', undefined, {
+      const res = await httpRequest<WireServersResponse>('GET', baseUrl, '/api/servers', undefined, {
         includeAuth: true,
         includeTurnstile: turnstileEnabled,
         includeTurnstileToken: turnstileEnabled,
@@ -154,12 +155,12 @@ export async function fetchAllServers(
   for (const item of perBase) {
     if (!item.data?.servers) continue
     const siteSysConfig = item.data.sysConfig
-    for (const s of item.data.servers) {
+    for (const live of item.data.servers) {
       servers.push({
-        ...s,
+        ...liveServerToServer(live),
         _apiBase: item.baseUrl,
-        _uid: multi ? `${item.baseUrl}::${s.id}` : s.id,
-        sysConfig: s.sysConfig ?? siteSysConfig
+        _uid: multi ? `${item.baseUrl}::${live.id}` : live.id,
+        sysConfig: siteSysConfig
       })
     }
   }
@@ -172,14 +173,41 @@ export async function fetchServerDetail(
   baseUrl: string,
   turnstileEnabled: boolean,
   options: RequestOptions = {}
-) {
-  return httpRequest<Server>('GET', baseUrl, `/api/server?id=${encodeURIComponent(id)}`, undefined, {
+): Promise<HttpResponse<Server>> {
+  const result = await httpRequest<LiveServer & { sysConfig?: Server['sysConfig'] }>('GET', baseUrl, `/api/server?id=${encodeURIComponent(id)}`, undefined, {
     includeAuth: true,
     includeTurnstile: turnstileEnabled,
     includeTurnstileToken: turnstileEnabled,
     includeTurnstileVerified: turnstileEnabled,
     timeoutMs: 15000,
     ...options
+  })
+  if (!result.data) return { ...result, data: undefined }
+  return {
+    ...result,
+    data: {
+      ...liveServerToServer(result.data),
+      _apiBase: baseUrl,
+      sysConfig: result.data.sysConfig
+    } satisfies Server
+  }
+}
+
+export function historyResponseToRows(response: HistoryResponse): HistoryMetricRow[] {
+  return response.points.map((point: HistoryPoint) => {
+    const { ts, disk_read_bps, disk_write_bps, disk_read_iops, disk_write_iops, disk_await_ms, disk_util, ...values } = point
+    const row: HistoryMetricRow = { timestamp: ts, ...values }
+    if ([disk_read_bps, disk_write_bps, disk_read_iops, disk_write_iops, disk_await_ms, disk_util].some((value) => typeof value === 'number')) {
+      row.disk = {
+        read_bps: disk_read_bps ?? 0,
+        write_bps: disk_write_bps ?? 0,
+        read_iops: disk_read_iops ?? 0,
+        write_iops: disk_write_iops ?? 0,
+        await_ms: disk_await_ms ?? 0,
+        util: disk_util ?? 0,
+      }
+    }
+    return row
   })
 }
 
@@ -193,10 +221,10 @@ export async function fetchServerHistory(
   if (!isAllowedHours(hours)) {
     throw new Error(`Invalid history hours: ${hours}`)
   }
-  return httpRequest<HistoryMetricRow[]>(
+  const result = await httpRequest<HistoryResponse>(
     'GET',
     baseUrl,
-    `/api/history/all?id=${encodeURIComponent(id)}&hours=${hours}`,
+    `/api/history?id=${encodeURIComponent(id)}&hours=${hours}`,
     undefined,
     {
       includeAuth: true,
@@ -207,6 +235,8 @@ export async function fetchServerHistory(
       ...options
     }
   )
+  if (!result.data) return result
+  return { ...result, data: historyResponseToRows(result.data) }
 }
 
 export async function saveThemeOptions(

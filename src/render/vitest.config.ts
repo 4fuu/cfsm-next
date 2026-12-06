@@ -22,5 +22,6 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['src/render/**/*.test.{ts,tsx}'],
+    setupFiles: [fileURLToPath(new URL('./vitest.setup.ts', import.meta.url))],
   },
 });

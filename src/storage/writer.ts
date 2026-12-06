@@ -286,6 +286,10 @@ export class HistoryWriter {
       .map(sampleHistoryPoint);
   }
 
+  latestSync(serverId: string): Sample | null {
+    return this.states.get(serverId)?.latest ?? null;
+  }
+
   private async state(serverId: string): Promise<ServerState> {
     this.knownServerIds.add(serverId);
     const existing = this.states.get(serverId);

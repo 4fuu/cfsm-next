@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 const { mount } = vi.hoisted(() => ({ mount: vi.fn() }))
 vi.mock("@/vendor/ascii-ghost/scene.js", () => ({ mount }))
 
-import { setRealmTheme, startRealm } from "./realm.ts"
+import { setRealmPaused, setRealmTheme, startRealm } from "./realm.ts"
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -30,14 +30,17 @@ describe("ghost realm scene", () => {
     const measure = vi.fn()
     const setTheme = vi.fn().mockResolvedValue(undefined)
     const destroy = vi.fn()
-    mount.mockReturnValue({ measure, setTheme, destroy })
+    const setPaused = vi.fn()
+    mount.mockReturnValue({ measure, setPaused, setTheme, destroy })
 
-    const stop = startRealm(canvas)
+    const stop = startRealm(canvas, true)
     await vi.waitFor(() => expect(mount).toHaveBeenCalledOnce())
 
     const options = mount.mock.calls[0][1]
-    expect(options).toMatchObject({ theme: "light", leftTree: false, fps: 30 })
+    expect(options).toMatchObject({ theme: "light", leftTree: false, fps: 30, paused: true })
     expect(options.maxDpr()).toBe(1)
+    setRealmPaused(false)
+    expect(setPaused).toHaveBeenCalledWith(false)
 
     setRealmTheme(true, 560)
     expect(setTheme).toHaveBeenCalledWith(false, { duration: 560 })

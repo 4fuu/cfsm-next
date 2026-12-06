@@ -169,7 +169,11 @@ export type Fish = "auto" | "few" | "many"
  * here rather than with the page: the fish can arrive a moment after the
  * figures.
  */
-export function startPond(canvas: HTMLCanvasElement, { feed, fish }: { feed: boolean; fish: Fish }): () => void {
+export function setPondPaused(paused: boolean) {
+  instance?.setPaused(paused)
+}
+
+export function startPond(canvas: HTMLCanvasElement, { feed, fish, paused = false }: { feed: boolean; fish: Fish; paused?: boolean }): () => void {
   let stopped = false
   let stop = () => {}
   void loadEngine().then(({ mount }) => {
@@ -189,6 +193,7 @@ export function startPond(canvas: HTMLCanvasElement, { feed, fish }: { feed: boo
       // Measured from followLayout below instead of on every scroll and every
       // thirtieth frame.
       autoMeasure: false,
+      paused,
     })
     const dim = started.renderer.setDimBoxes.bind(started.renderer)
     started.renderer.setDimBoxes = (boxes) => dim([...boxes, ...dimBoxes(canvas)])

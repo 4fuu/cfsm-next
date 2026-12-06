@@ -264,7 +264,9 @@ export const NodeCard = memo(function NodeCard({ node, price, remarks, rates, pr
   const offline = !node.online && deployed(node)
   const status = statusOf(node)
   const [hydrated, setHydrated] = useState(false)
-  useEffect(() => setHydrated(true), [])
+  useEffect(() => {
+    if (node.unlock) setHydrated(true)
+  }, [node.unlock])
 
   return (
     <Card
@@ -272,7 +274,6 @@ export const NodeCard = memo(function NodeCard({ node, price, remarks, rates, pr
       data-node={node.id}
       className={cn(
         "@container min-w-0 cursor-pointer flex-col p-4 transition-colors outline-none hover:border-ring focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50",
-        "[content-visibility:auto] [contain-intrinsic-block-size:auto_330px]",
         offline ? "border-hot/40 bg-(--offline-card) [--offline-card:color-mix(in_srgb,var(--hot)_5%,var(--card))]" : "bg-card",
       )}
       role="button"
@@ -388,7 +389,7 @@ export const NodeCard = memo(function NodeCard({ node, price, remarks, rates, pr
 export function NodeHead({ node, onBack }: { node: Node; onBack: () => void }) {
   return (
     <section data-pond-avoid="" data-pond-dim="box" data-sky-dim="" className="relative mx-auto w-full max-w-[1320px] px-4 pt-2 pb-8 sm:px-6 sm:pb-10 lg:pt-4 lg:pb-12 [.tall-scene_&]:sm:pb-16 [.tall-scene_&]:lg:pb-20">
-      <button type="button" onClick={onBack} className="mb-3 inline-flex min-h-10 items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground sm:mb-5 sm:min-h-0">
+      <button type="button" onClick={onBack} className="mb-3 inline-flex min-h-11 items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground sm:mb-5 sm:min-h-0">
         <BackIcon className="size-4" /> {t("全部节点")}
       </button>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">

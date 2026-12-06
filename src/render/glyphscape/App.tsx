@@ -7,16 +7,17 @@ import { BackIcon, DoorIcon, RippleIcon, SearchIcon } from "@/components/icons"
 import { Hero } from "@/components/Hero"
 import { NodeHead } from "@/components/NodeCard"
 import { NodeList } from "@/components/NodeList"
-import { SceneStage } from "@/components/SceneStage"
 import { SettingsMenu } from "@/components/SettingsMenu"
 import { SceneMenu, ThemeMenu, type SceneChoice, type ThemeChoice } from "@/components/ThemeMenu"
 import { TipLayer } from "@/components/Tip"
 import { Card } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
-import { useCfsmNodes } from "@/lib/api"
+import { useCfsmNodes, type Node } from "@/lib/api"
+import { mediaQuery, pageHidden } from "@/lib/browser"
 import { loadSiteConfigsOnce, verifyTurnstileToken, type SiteConfigEntry } from "@/lib/cfsmApi"
 import { getAdminEntryUrl, getApiBases } from "@/lib/cfsmConfig"
-import { t, tk, useLanguage } from "@/lib/i18n"
+import { t, tk, useLanguage, type Lang } from "@/lib/i18n"
+import type { HistoryResponse } from "../../shared/types.ts"
 import {
   clearLocalPrefs,
   DEFAULTS,
@@ -27,9 +28,7 @@ import {
   type Config
 } from "@/lib/config"
 import { isSortKey, narrow, NO_FILTERS, type Filters } from "@/lib/filter"
-import { applyPalette, applyScene, transitionPalette } from "@/lib/palette"
-import { preloadPond } from "@/lib/pond"
-import { preloadRealm } from "@/lib/realm"
+import { seenAt } from "@/lib/format"
 import { useRates } from "@/lib/rates"
 import { resolveCustomSiteLogo, syncDocumentFavicon } from "@/lib/siteLogo"
 import { cn } from "@/lib/utils"
@@ -56,7 +55,7 @@ const loadDetail = () =>
     detailReady = m.NodeDetail
     return { default: m.NodeDetail }
   }))
-const LazyDetail = lazy(loadDetail)
+const LazySceneStage = lazy(() => import("@/components/SceneStage").then((module) => ({ default: module.SceneStage })))
 const prefetchDetail = () => {
   void loadDetail()
 }
@@ -85,6 +84,21 @@ function removeStored(key: string) {
 
 type DetailTab = "resources" | "latency"
 
+function DetailPlaceholder() {
+  return <div className="h-[34rem] animate-pulse rounded-xl bg-muted" aria-hidden />
+}
+
+export interface PortInitial {
+  config: SiteConfig
+  nodes: Node[]
+  route: { id: string | null; tab: DetailTab }
+  history?: HistoryResponse
+  hours?: number
+  error?: string
+  now: number
+  lang: Lang
+}
+
 function revealCharts(smooth: boolean) {
   const area = document.getElementById("node-charts")
   if (!area) return false
@@ -101,13 +115,14 @@ function revealChartsSoon() {
 }
 
 function parseHashRoute(): { id: string | null; tab: DetailTab } {
+  if (typeof location === "undefined") return { id: null, tab: "resources" }
   const hash = location.hash || ""
   const cleanHash = hash.startsWith("#") ? hash.slice(1) : hash
   const [hashPath, hashQuery] = cleanHash.split("?")
   const match =
     hashPath.match(/^\/?server\/([^/?#]+)/) ||
     hashPath.match(/^\/?node\/([^/?#]+)/) ||
-    location.pathname.match(/^\/(?:server|node)\/([^/?#]+)/)
+    location.pathname.match(/^\/(?:server|node|s)\/([^/?#]+)/)
   const id = match ? decodeURIComponent(match[1]) : null
   const params = new URLSearchParams(hashQuery || location.search)
   const tab: DetailTab = id !== null && params.get("tab") === "latency" ? "latency" : "resources"
@@ -120,7 +135,7 @@ function buildHashUrl(id: string | null, tab: DetailTab): string {
   return tab === "latency" ? `#/server/${enc}?tab=latency` : `#/server/${enc}`
 }
 
-const MOTION = matchMedia("(prefers-reduced-motion: reduce)")
+const MOTION = mediaQuery("(prefers-reduced-motion: reduce)")
 let landed: (() => void) | null = null
 let swapSeq = 0
 let swapTimer: ReturnType<typeof setTimeout> | undefined
@@ -158,8 +173,8 @@ function swapPage(change: () => void) {
   })
 }
 
-function useNodeRoute() {
-  const [route, setRoute] = useState(parseHashRoute)
+function useNodeRoute(initial?: { id: string | null; tab: DetailTab }) {
+  const [route, setRoute] = useState(() => initial ?? parseHashRoute())
   const current = useRef(route)
   const listScroll = useRef(0)
   const opened = useRef<string | null>(null)
@@ -239,22 +254,30 @@ function useNodeRoute() {
   return [route.id, route.tab, go, setTab] as const
 }
 
-const DARK_MEDIA = matchMedia("(prefers-color-scheme: dark)")
+const DARK_MEDIA = mediaQuery("(prefers-color-scheme: dark)")
 
 function useTheme(mode: Config["color_mode"] | null) {
-  const [saved, setSaved] = useState(() => stored("theme"))
-  const [remembered] = useState(() => stored("glyphscape:mode"))
+  const [saved, setSaved] = useState<string | null>(null)
+  const [remembered, setRemembered] = useState<string | null>(null)
   const system = useSyncExternalStore(
     (notify) => {
       DARK_MEDIA.addEventListener("change", notify)
       return () => DARK_MEDIA.removeEventListener("change", notify)
     },
     () => DARK_MEDIA.matches,
+    () => false,
   )
   const site = mode ?? remembered
   const dark = saved ? saved === "dark" : site === "dark" || (site !== "light" && system)
 
-  useEffect(() => applyPalette(dark), [dark])
+  useEffect(() => {
+    setSaved(stored("theme"))
+    setRemembered(stored("glyphscape:mode"))
+  }, [])
+  useEffect(() => {
+    if (document.documentElement.classList.contains("dark") === dark) return
+    void import("@/lib/palette").then(({ applyPalette }) => applyPalette(dark))
+  }, [dark])
   useEffect(() => {
     if (mode) store("glyphscape:mode", mode)
   }, [mode])
@@ -275,21 +298,23 @@ function useTheme(mode: Config["color_mode"] | null) {
       }
       const nextDark = value ? value === "dark" : site === "dark" || (site !== "light" && system)
       if (nextDark === dark) return setSaved(value)
-      transitionPalette(nextDark, at, () => flushSync(() => setSaved(value)))
+      void import("@/lib/palette").then(({ transitionPalette }) =>
+        transitionPalette(nextDark, at, () => flushSync(() => setSaved(value))),
+      )
     },
   ] as const
 }
 
-export default function App() {
-  const [configLoading, setConfigLoading] = useState(true)
+export default function App({ initial, DetailComponent }: { initial?: PortInitial; DetailComponent?: DetailComponent } = {}) {
+  const [configLoading, setConfigLoading] = useState(!initial)
   const [configError, setConfigError] = useState<string | null>(null)
-  const [sites, setSites] = useState<SiteConfigEntry[]>([])
-  const [authRequired, setAuthRequired] = useState(false)
-  const [turnstileRequired, setTurnstileRequired] = useState(false)
+  const [sites, setSites] = useState<SiteConfigEntry[]>(() => initial ? [{ baseUrl: '', config: initial.config, status: 200 }] : [])
+  const [authRequired, setAuthRequired] = useState(() => Boolean(initial && !initial.config.is_public && !initial.config.authorization))
+  const [turnstileRequired, setTurnstileRequired] = useState(() => Boolean(initial?.config.turnstile_enabled && !initial.config.verified && !initial.config.authorization))
   const [wsTimedOut, setWsTimedOut] = useState(false)
   const [wsPausedByTimeout, setWsPausedByTimeout] = useState(false)
 
-  const [config, setConfig] = useState<Config>(() => sanitizeConfig(DEFAULTS))
+  const [config, setConfig] = useState<Config>(() => sanitizeConfig(initial?.config.theme_options ?? DEFAULTS))
 
   const applySiteEntries = useCallback((entries: SiteConfigEntry[]) => {
     setSites(entries)
@@ -326,18 +351,8 @@ export default function App() {
   }, [applySiteEntries])
 
   useEffect(() => {
-    void initConfigs()
-    const runIdle = () => {
-      void loadDetail()
-      preloadPond()
-      preloadRealm()
-    }
-    if (typeof requestIdleCallback === "function") {
-      const id = requestIdleCallback(runIdle, { timeout: 1500 })
-      return () => cancelIdleCallback(id)
-    }
-    const timer = setTimeout(runIdle, 600)
-    return () => clearTimeout(timer)
+    if (initial) setConfig(hydrateConfig(initial.config))
+    else void initConfigs()
   }, [initConfigs])
 
   const primaryConfig: SiteConfig | null = useMemo(
@@ -346,7 +361,7 @@ export default function App() {
   )
   // Follows the admin panel's language. Hero and the list are keyed on it so their
   // memoised components re-read `t`; everything else re-renders with App.
-  const { lang, pref: langPref, foreign: langForeign, choose: chooseLang } = useLanguage(primaryConfig?.default_language)
+  const { lang, pref: langPref, foreign: langForeign, choose: chooseLang } = useLanguage(primaryConfig?.default_language, initial?.lang)
   const authorized = useMemo(
     () => sites.some((e) => Boolean(e.config?.authorization)),
     [sites],
@@ -375,9 +390,9 @@ export default function App() {
   }, [])
 
   const canFetchServers = !configLoading && !configError && !!primaryConfig && !authRequired && !turnstileRequired
-  const [open, detailTab, go, setDetailTab] = useNodeRoute()
+  const [open, detailTab, go, setDetailTab] = useNodeRoute(initial?.route)
 
-  const { nodes, error, resumeWs, reloadNow } = useCfsmNodes({
+  const { nodes, error, wsConnected, lastUpdateAt, resumeWs, reloadNow } = useCfsmNodes({
     ready: canFetchServers,
     sites,
     primaryConfig,
@@ -387,12 +402,22 @@ export default function App() {
     onTurnstileError: handleForbidden,
     onWsTimeout: handleWsTimeout,
     lang,
+    initialNodes: initial?.nodes ?? null,
+    initialServers: initial?.nodes.map((node) => node.cfsmServer) ?? null,
   })
 
   const [dark, themeChoice, pickTheme] = useTheme(config.color_mode)
-  const [shown, setShown] = useState(() => stored("glyphscape:pond") !== "off")
-  const [pickedScene, setPickedScene] = useState(() => stored("glyphscape:scene"))
-  const [siteScene] = useState(() => stored("glyphscape:scene-site"))
+  const [shown, setShown] = useState(true)
+  const [scenePaused, setScenePaused] = useState(false)
+  const [pickedScene, setPickedScene] = useState<string | null>(null)
+  const [siteScene, setSiteScene] = useState<string | null>(null)
+  const [sceneMounted, setSceneMounted] = useState(false)
+  useEffect(() => {
+    setShown(stored("glyphscape:pond") !== "off")
+    setPickedScene(stored("glyphscape:scene"))
+    setSiteScene(stored("glyphscape:scene-site"))
+    setSceneMounted(true)
+  }, [])
   const scene: "pond" | "wraith" =
     pickedScene === "pond" || pickedScene === "wraith"
       ? pickedScene
@@ -435,8 +460,12 @@ export default function App() {
 
   const sceneSeen = useRef(false)
   useEffect(() => {
-    applyScene(activeScene === "wraith", sceneSeen.current)
-    sceneSeen.current = true
+    const wraith = activeScene === "wraith"
+    if (document.documentElement.classList.contains("wraith") === wraith) return
+    void import("@/lib/palette").then(({ applyScene }) => {
+      applyScene(wraith, sceneSeen.current)
+      sceneSeen.current = true
+    })
   }, [activeScene])
 
   const sceneIconHref =
@@ -451,7 +480,7 @@ export default function App() {
     [customLogoHref, sceneIconHref, hasCustomLogo],
   )
 
-  const rates = useRates(!configLoading && config.live_rates)
+  const rates = useRates(!configLoading && config.live_rates && Boolean(nodes?.some((node) => node.price > 0)))
 
   // The most latency lines any card draws (after the probe filter). A number, so the
   // 1 s WS refresh of `nodes` leaves the ping settings below alone unless it moves.
@@ -474,14 +503,21 @@ export default function App() {
     [config.show_ping, config.ping_probes, config.ping_layout, config.ping_style, config.empty_ping_mode, probeLines, primaryConfig?.latency_window?.hours],
   )
 
-  const [filters, setFilters] = useState<Filters>(() => {
+  const [filters, setFilters] = useState<Filters>(() => ({ ...NO_FILTERS, sort: "default" }))
+  const [layout, setLayout] = useState<"cards" | "table">("cards")
+  const [viewPrefsReady, setViewPrefsReady] = useState(false)
+  useEffect(() => {
     const sort = stored("glyphscape:sort")
-    return { ...NO_FILTERS, sort: isSortKey(sort) ? sort : "default" }
-  })
-  useEffect(() => store("glyphscape:sort", filters.sort), [filters.sort])
-
-  const [layout, setLayout] = useState<"cards" | "table">(() => (stored("glyphscape:view") === "table" ? "table" : "cards"))
-  useEffect(() => store("glyphscape:view", layout), [layout])
+    if (isSortKey(sort)) setFilters((current) => ({ ...current, sort }))
+    if (stored("glyphscape:view") === "table") setLayout("table")
+    setViewPrefsReady(true)
+  }, [])
+  useEffect(() => {
+    if (viewPrefsReady) store("glyphscape:sort", filters.sort)
+  }, [filters.sort, viewPrefsReady])
+  useEffect(() => {
+    if (viewPrefsReady) store("glyphscape:view", layout)
+  }, [layout, viewPrefsReady])
 
   const sorted = useMemo(
     () => [...(nodes ?? [])].sort((a, b) => a.sort - b.sort || a.id.localeCompare(b.id)),
@@ -556,6 +592,16 @@ export default function App() {
 
   const headRef = useRef<HTMLDivElement>(null)
 
+  if (initial?.error) {
+    return (
+      <div className="relative isolate grid min-h-svh place-items-center p-6">
+        <EmptyState alert title={t("状态页加载失败")}>
+          {t(initial.error)}
+        </EmptyState>
+      </div>
+    )
+  }
+
   if (configLoading) {
     return (
       <div className="relative isolate grid min-h-svh place-items-center p-6 text-sm text-muted-foreground">
@@ -575,7 +621,7 @@ export default function App() {
   }
 
   const primary = config.primary_currency
-  const Detail = detailReady ?? LazyDetail
+  const Detail = DetailComponent ?? detailReady ?? DetailPlaceholder
   const notice = config.notice.trim()
   const adminUrl = getAdminEntryUrl(getApiBases()[0])
 
@@ -612,15 +658,17 @@ export default function App() {
         )}
 
         <div ref={headRef} className={cn("scene-band relative isolate", activeScene === "wraith" && "tall-scene")}>
-          {canFetchServers && (
-            <SceneStage hostRef={headRef} scene={activeScene} feed={config.pond_feed} fish={config.pond_fish} />
+          {canFetchServers && sceneMounted && activeScene !== "off" && (
+            <Suspense fallback={null}>
+              <LazySceneStage hostRef={headRef} scene={activeScene} feed={config.pond_feed} fish={config.pond_fish} paused={scenePaused} />
+            </Suspense>
           )}
           <header className="relative z-20 mx-auto flex w-full max-w-[1320px] items-center gap-1 px-4 py-4 sm:px-6">
             <button
               data-pond-avoid=""
               data-pond-dim="box"
               data-sky-dim=""
-              className="mr-auto flex min-w-0 items-center gap-2.5 font-semibold transition-opacity hover:opacity-70"
+              className="mr-auto flex min-h-11 min-w-0 items-center gap-2.5 font-semibold transition-opacity hover:opacity-70 sm:min-h-0"
               onClick={() => go(null)}
             >
               <img
@@ -634,14 +682,28 @@ export default function App() {
             <div data-pond-avoid="" data-pond-dim="box" data-sky-dim="" className="flex shrink-0 items-center gap-1">
               <a
                 href={adminUrl}
-                className="inline-flex h-10 items-center gap-1.5 rounded-full px-3 text-sm whitespace-nowrap sm:h-8 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                aria-label={authorized ? t("后台") : t("登录")}
+                className="inline-flex h-11 w-11 items-center justify-center gap-1.5 rounded-full px-3 text-sm whitespace-nowrap sm:w-auto sm:justify-start sm:px-3 sm:h-8 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
               >
                 <DoorIcon className="size-4" />
-                {authorized ? t("后台") : t("登录")}
+                <span className="hidden sm:inline">{authorized ? t("后台") : t("登录")}</span>
               </a>
               <span className="mx-1 h-4 w-px bg-border" aria-hidden />
               {config.pond && canFetchServers && (
                 <SceneMenu choice={shown ? scene : "off"} scene={scene} onPick={pickScene} />
+              )}
+              {activeScene !== "off" && (
+                <button
+                  type="button"
+                  data-pond-avoid=""
+                  data-sky-ignore=""
+                  aria-label={scenePaused ? t("继续场景") : t("暂停场景")}
+                  aria-pressed={scenePaused}
+                  onClick={() => setScenePaused((paused) => !paused)}
+                  className="inline-flex h-11 items-center rounded-full px-3 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground sm:h-8"
+                >
+                  {scenePaused ? t("继续") : t("暂停")}
+                </button>
               )}
               <ThemeMenu choice={themeChoice} onPick={pickTheme} />
               {canFetchServers && (
@@ -715,6 +777,8 @@ export default function App() {
                     <Suspense fallback={<Skeleton className="h-[34rem]" />}>
                       <Detail
                         node={selected}
+                        initialHistory={initial?.history}
+                        initialHours={initial?.hours}
                         allowLongHistory={authorized}
                         price={config.show_price}
                         rates={rates}
@@ -767,6 +831,9 @@ export default function App() {
         </main>
 
         <footer ref={footRef} className="mx-auto w-full max-w-[1320px] px-4 pt-4 pb-10 text-center text-xs text-muted-foreground sm:px-6">
+          {!wsConnected && lastUpdateAt > 0 && (
+            <p className="mb-1" role="status">{t("实时连接已断开")} · {t("最后更新 {v}", { v: seenAt(lastUpdateAt) })}</p>
+          )}
           {config.footer.trim() && <p className="mb-1 break-words">{config.footer.trim()}</p>}
           <p>
             <a
