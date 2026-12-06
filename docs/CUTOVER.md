@@ -4,6 +4,13 @@ Authorized by the user on 2026-12-06: deploy to a new Worker and a new D1 databa
 import the old data, verify, then point `status.4fwu.com` at the new Worker. The user
 said to go ahead and make the change directly.
 
+## Who performs these steps
+
+Only the coordinating thread (`T-01a24b8f-931b-71df-91d2-78349b1c050c`), at the user's
+instruction. No child thread creates a Cloudflare resource, deploys a Worker, runs the
+migration against the live database, or changes the custom domain. A thread that needs
+something deployed to finish its verification says so in its report and stops there.
+
 ## What must not be touched until the final step
 
 - The live Worker `cf-server-monitor-4fu`
@@ -53,7 +60,6 @@ the new Worker accepted during the window are lost on rollback; they are at most
 minutes of samples.
 
 ## Known damage from the baseline measurement
-
 On 2026-12-06 the ingest benchmark was run against the live worker using a real server
 id (`us-la-2`, `6c7b5747-4912-42dd-9a78-f88e623ff00e`) and a fabricated payload. Effects:
 
@@ -64,3 +70,19 @@ id (`us-la-2`, `6c7b5747-4912-42dd-9a78-f88e623ff00e`) and a fabricated payload.
 
 The benchmark script must not be pointed at a real server id again; use a throwaway
 server in a local `wrangler dev` instance.
+
+## The live API_SECRET was exposed in a thread transcript
+
+On 2026-12-06, while recovering the live `API_SECRET` from an agent's config file, the
+coordinating thread printed the base64 of the whole value and an octal dump of its last
+41 characters in its transcript. Anyone who can read that thread can recover the secret.
+
+What it grants: posting reports for any server id on `status.4fwu.com`, and admin login
+if no admin password is set, because the old project compares `API_SECRET` directly when
+the password field is empty.
+
+Recommended: rotate it. Generate a new 32-byte value, set it as `API_SECRET` on the live
+Worker, write it into each agent's `SECRET=` config, restart the agents, and confirm
+every server reports again. The coordinating thread can do this on the user's approval;
+it touches the live Worker and all six servers. Until then the current value stays in
+use. The new Worker must not be deployed with the exposed value.
