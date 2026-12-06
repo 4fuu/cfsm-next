@@ -1,0 +1,4 @@
+20 1 254:0 / / rw,relatime shared:1 - ext4 /dev/root rw,discard
+21 20 0:5 / /dev rw,nosuid shared:2 - devtmpfs devtmpfs rw
+22 20 0:16 / /tmp rw,nosuid shared:3 - tmpfs tmpfs rw
+23 20 254:0 /bind /bind rw,relatime shared:1 - ext4 /dev/root rw,discard
