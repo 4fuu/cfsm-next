@@ -14,10 +14,6 @@ binding = "DB"
 database_name = "cfsm-next-db"
 database_id = "00000000-0000-0000-0000-000000000000"
 
-[[r2_buckets]]
-binding = "HISTORY"
-bucket_name = "cfsm-next-history"
-
 [[durable_objects.bindings]]
 name = "HUB"
 class_name = "Hub"

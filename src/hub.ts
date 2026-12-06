@@ -66,7 +66,7 @@ export class Hub extends DurableObject<Env> {
     const counted = withD1Counters(env.DB);
     this.countedDb = counted.db;
     this.d1Counters = counted.counters;
-    this.writer = createHistoryWriter({ DB: this.countedDb, HISTORY: env.HISTORY });
+    this.writer = createHistoryWriter({ DB: this.countedDb });
     this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS hub_servers (id TEXT PRIMARY KEY, data TEXT NOT NULL)');
     this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS hub_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   }

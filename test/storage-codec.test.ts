@@ -4,15 +4,14 @@ import { PROBE_KEYS } from '../src/shared/types.ts';
 import type { HistoryPoint, Sample } from '../src/shared/types.ts';
 import {
   CHUNK_VERSION,
-  chunkKey,
   decodeChunk,
   decodeRollupChunk,
   describeChunk,
   encodeChunk,
   encodeRollupChunk,
-  monthKey,
   sampleFromRecord,
   sampleRecord,
+  utcMonthStart,
 } from '../src/storage/codec.ts';
 
 function randomSource(seed: number): () => number {
@@ -100,8 +99,7 @@ test('chunk codec rejects a version mismatch and a truncated object', () => {
   assert.throws(() => decodeChunk('samples', encoded.subarray(0, encoded.length - 1)), /truncated chunk/);
 });
 
-test('chunk keys use UTC days and months and reject path separators', () => {
-  assert.equal(chunkKey('server-1', Date.UTC(2026, 11, 6, 23, 59)), 'hist/server-1/2026-12-06.bin');
-  assert.equal(monthKey('server-1', Date.UTC(2026, 11, 6)), 'hist/server-1/2026-12.bin');
-  assert.throws(() => chunkKey('a/b', Date.now()), /cannot contain/);
+test('UTC month starts ignore the day and time', () => {
+  assert.equal(utcMonthStart(Date.UTC(2026, 11, 6, 23, 59)), Date.UTC(2026, 11, 1));
+  assert.throws(() => utcMonthStart(Number.NaN), /must be finite/);
 });

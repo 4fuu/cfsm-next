@@ -3,15 +3,14 @@ import { HISTORY_RANGES } from '../src/shared/types.ts';
 import {
   DAY_MS,
   HOUR_MS,
-  chunkKey,
   createHistorySchema,
   createRollupReducer,
   downsample,
   encodeChunk,
   encodeRollupChunk,
-  monthKey,
   sampleRecord,
   utcDayStart,
+  utcMonthStart,
   writeRollupChunks,
   writeSampleChunks,
 } from '../src/storage/index.ts';
@@ -69,12 +68,6 @@ function sampleAt(ts: number): Sample {
 
 async function seed(env: HistoryEnv): Promise<Record<string, number>> {
   await createHistorySchema(env.DB);
-  let cursor: string | undefined;
-  do {
-    const existing = await env.HISTORY.list({ prefix: 'hist/', cursor });
-    for (const object of existing.objects) await env.HISTORY.delete(object.key);
-    cursor = existing.truncated ? existing.cursor : undefined;
-  } while (cursor);
   const start = SMOKE_NOW - YEAR_MS;
   const currentDay = utcDayStart(SMOKE_NOW);
   const currentHour = Math.floor(SMOKE_NOW / HOUR_MS) * HOUR_MS;
@@ -143,18 +136,23 @@ async function seed(env: HistoryEnv): Promise<Record<string, number>> {
   const monthly = new Map<number, HistoryPoint[]>();
   for (const [day, hours] of dailyHours) {
     if (day >= currentDay) continue;
-    await env.HISTORY.put(chunkKey(SMOKE_SERVER, day), encodeRollupChunk(hours.sort((a, b) => a.ts - b.ts)));
-    const month = Date.UTC(new Date(day).getUTCFullYear(), new Date(day).getUTCMonth(), 1);
+    const month = utcMonthStart(day);
     const points = monthly.get(month) ?? [];
     points.push(...hours);
     monthly.set(month, points);
   }
-  for (const [month, points] of monthly) {
-    if (month >= Date.UTC(new Date(SMOKE_NOW).getUTCFullYear(), new Date(SMOKE_NOW).getUTCMonth(), 1)) continue;
-    await env.HISTORY.put(monthKey(SMOKE_SERVER, month), encodeRollupChunk(points.sort((a, b) => a.ts - b.ts)));
-  }
+  const hourlyRows: RollupChunkRow[] = [...monthly]
+    .filter(([month]) => month < utcMonthStart(SMOKE_NOW))
+    .map(([month, points]) => ({
+      server_id: SMOKE_SERVER,
+      resolution: '1h',
+      chunk_ts: month,
+      n: points.length,
+      data: encodeRollupChunk(points.sort((a, b) => a.ts - b.ts)),
+    }));
+  await writeRollupChunks(env.DB, hourlyRows);
   await getWriter(env).tick(SMOKE_NOW);
-  return { sampleChunks: sampleRows.length, rollupChunks: rollupRows.length, dailyObjects: dailyHours.size, monthlyObjects: monthly.size };
+  return { sampleChunks: sampleRows.length, rollupChunks: rollupRows.length + hourlyRows.length, hourlyChunks: hourlyRows.length };
 }
 
 export default {

@@ -13,7 +13,6 @@ export { Hub };
 
 export interface Env {
   DB: D1Database;
-  HISTORY: R2Bucket;
   HUB: DurableObjectNamespace<Hub>;
   ASSETS: Fetcher;
   API_SECRET: string;

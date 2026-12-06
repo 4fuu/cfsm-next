@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
-import { DAY_MS, HOUR_MS, chunkKey, decodeRollupChunk } from '../src/storage/codec.ts';
+import { DAY_MS, HOUR_MS, decodeRollupChunk } from '../src/storage/codec.ts';
 import { HISTORY_SCHEMA_SQL } from '../src/storage/d1.ts';
 import { createHistoryWriter, queryHistory } from '../src/storage/api.ts';
 import type { HistoryEnv, HistoryWriter } from '../src/storage/api.ts';
@@ -42,36 +42,9 @@ class D1Adapter {
   }
 }
 
-class R2Adapter {
-  readonly objects = new Map<string, Uint8Array>();
-
-  async put(key: string, value: Uint8Array) {
-    this.objects.set(key, value.slice());
-    return {};
-  }
-
-  async get(key: string) {
-    const value = this.objects.get(key);
-    return value ? { arrayBuffer: async () => value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) } : null;
-  }
-
-  async list() {
-    return {
-      objects: [...this.objects].map(([key, value]) => ({ key, uploaded: new Date(Date.UTC(2026, 0, 2)), value })),
-      truncated: false,
-      cursor: undefined,
-    };
-  }
-
-  async delete(key: string) {
-    this.objects.delete(key);
-  }
-}
-
 function env() {
   const db = new D1Adapter();
-  const r2 = new R2Adapter();
-  return { db, r2, binding: { DB: db, HISTORY: r2 } as unknown as HistoryEnv };
+  return { db, binding: { DB: db } as unknown as HistoryEnv };
 }
 
 function sample(ts: number, cpu: number) {
@@ -101,20 +74,43 @@ test('append is memory-only and checkpoints restore the open hour', async () => 
   assert.deepEqual(history.points.map((point) => point.cpu), [1, 2, 3]);
 });
 
-test('tick closes raw hours and day chunks and writes the daily R2 object', async () => {
-  const { db, r2, binding } = env();
+test('tick keeps the open hourly month in the checkpoint', async () => {
+  const { db, binding } = env();
   const start = Date.UTC(2026, 0, 1);
   const writer = createHistoryWriter(binding);
   await writer.restore();
-  const samples = Array.from({ length: 1_440 }, (_, minute) => sample(start + minute * 60_000, minute % 100));
-  writer.append('server', samples);
+  writer.append('server', Array.from({ length: 1_440 }, (_, minute) => sample(start + minute * 60_000, minute % 100)));
   await writer.tick(start + DAY_MS + HOUR_MS);
   assert.equal((db.db.prepare('SELECT COUNT(*) AS n FROM sample_chunks').get() as { n: number }).n, 24);
   const rollups = db.db.prepare('SELECT resolution, n FROM rollup_chunks ORDER BY resolution').all() as Array<{ resolution: string; n: number }>;
   assert.deepEqual(rollups.map(({ resolution, n }) => [resolution, n]), [['5m', 288]]);
-  const daily = r2.objects.get(chunkKey('server', start));
-  assert.ok(daily);
-  assert.equal(decodeRollupChunk(daily).length, 24);
+
+  const restarted = createHistoryWriter(binding);
+  await restarted.restore();
+  const history = await queryHistory(binding, { id: 'server', hours: 43_800, now: start + DAY_MS + HOUR_MS });
+  assert.equal(history.resolution, '1h');
+  assert.equal(history.points[0]?.n, 1_440);
+});
+
+test('a closed month is one hourly D1 row and serves ranges longer than a year', async () => {
+  const { db, binding } = env();
+  const start = Date.UTC(2026, 0, 1);
+  const writer = createHistoryWriter(binding);
+  await writer.restore();
+  const samples = Array.from({ length: 31 * 1_440 }, (_, index) => sample(start + index * 60_000, index % 100));
+  writer.append('server', samples);
+  await writer.tick(Date.UTC(2026, 1, 1));
+
+  const rows = db.db.prepare("SELECT chunk_ts, n, data FROM rollup_chunks WHERE resolution = '1h'").all() as Array<{ chunk_ts: number; n: number; data: Uint8Array }>;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.chunk_ts, start);
+  assert.equal(rows[0]!.n, 744);
+  assert.equal(decodeRollupChunk(rows[0]!.data).length, 744);
+  assert.equal((db.db.prepare("SELECT COUNT(*) AS n FROM rollup_chunks WHERE resolution = '5m'").get() as { n: number }).n, 31);
+
+  const history = await queryHistory(binding, { id: 'server', hours: 43_800, now: Date.UTC(2026, 1, 1) });
+  assert.equal(history.resolution, '1h');
+  assert.equal(history.points.reduce((sum, point) => sum + (point.n ?? 0), 0), samples.length);
 });
 
 async function seedClosedDays(binding: HistoryEnv, count: number): Promise<HistoryWriter> {

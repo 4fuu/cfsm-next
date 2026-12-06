@@ -4,25 +4,22 @@ import {
   DAY_MS,
   HOUR_MS,
   checkpointRecordTypes,
-  chunkKey,
   decodeChunk,
   encodeChunk,
   encodeRollupChunk,
-  monthKey,
   sampleFromRecord,
   sampleRecord,
   utcDayStart,
+  utcMonthStart,
 } from './codec.ts';
 import type { ChunkRecord } from './codec.ts';
 import {
   checkpointStatements,
-  historyStateStatements,
   readCheckpoint,
-  readHistoryState,
   rollupChunkStatements,
   sampleChunkStatements,
 } from './d1.ts';
-import type { CheckpointRow, HistoryStateRow, RollupChunkRow, SampleChunkRow, SqlStatement } from './d1.ts';
+import type { CheckpointRow, RollupChunkRow, SampleChunkRow, SqlStatement } from './d1.ts';
 import { createRollupReducer, downsample } from './rollup.ts';
 import type { BucketStateSnapshot, NumericHistoryKey, ReducerSnapshot, RollupBucket, RollupReducer } from './rollup.ts';
 import { planRetention } from './retention.ts';
@@ -38,21 +35,16 @@ interface ServerState {
   fiveMinuteDays: Map<number, RollupBucket[]>;
   hourlyDays: Map<number, RollupBucket[]>;
   lastCheckpointTs: number;
-  r2WrittenThrough: number;
-  r2ConfirmedThrough: number;
 }
 
 export interface HistoryWriterEnv {
   DB: D1Database;
-  HISTORY: R2Bucket;
 }
 
 export interface TickReport {
   checkpoints: number;
   sampleChunks: number;
   rollupChunks: number;
-  r2Writes: number;
-  retained: number;
 }
 
 function emptyState(): ServerState {
@@ -64,8 +56,6 @@ function emptyState(): ServerState {
     fiveMinuteDays: new Map(),
     hourlyDays: new Map(),
     lastCheckpointTs: 0,
-    r2WrittenThrough: 0,
-    r2ConfirmedThrough: 0,
   };
 }
 
@@ -218,17 +208,6 @@ async function execute(db: D1Database, statements: SqlStatement[]): Promise<void
   }
 }
 
-async function listObjects(bucket: R2Bucket): Promise<Array<{ key: string; lastModified: number }>> {
-  const objects: Array<{ key: string; lastModified: number }> = [];
-  let cursor: string | undefined;
-  do {
-    const page = await bucket.list({ prefix: 'hist/', cursor });
-    objects.push(...page.objects.map((object) => ({ key: object.key, lastModified: object.uploaded.getTime() })));
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
-  return objects;
-}
-
 export function sampleHistoryPoint(sample: Sample): HistoryPoint {
   const record = sampleRecord(sample);
   const point: HistoryPoint = { ts: sample.ts, n: 1 };
@@ -273,7 +252,7 @@ export class HistoryWriter {
   }
 
   async restore(): Promise<void> {
-    for (const table of ['servers', 'checkpoints', 'history_state']) {
+    for (const table of ['servers', 'checkpoints']) {
       try {
         const rows = await this.env.DB.prepare(`SELECT ${table === 'servers' ? 'id' : 'server_id'} AS server_id FROM ${table}`).all<{ server_id: string }>();
         for (const row of rows.results) this.knownServerIds.add(String(row.server_id));
@@ -311,11 +290,9 @@ export class HistoryWriter {
     this.knownServerIds.add(serverId);
     const existing = this.states.get(serverId);
     if (existing) return existing;
-    const [checkpoint, history] = await Promise.all([readCheckpoint(this.env.DB, serverId), readHistoryState(this.env.DB, serverId)]);
+    const checkpoint = await readCheckpoint(this.env.DB, serverId);
     const state = emptyState();
     if (checkpoint) restoreCheckpoint(checkpoint.data, state, checkpoint.ts);
-    state.r2WrittenThrough = history?.r2_written_through ?? 0;
-    state.r2ConfirmedThrough = history?.r2_confirmed_through ?? 0;
     this.states.set(serverId, state);
     return state;
   }
@@ -334,19 +311,18 @@ export class HistoryWriter {
 
   async tick(now: number): Promise<TickReport> {
     if (!Number.isFinite(now)) throw new TypeError('now must be finite');
-    const report: TickReport = { checkpoints: 0, sampleChunks: 0, rollupChunks: 0, r2Writes: 0, retained: 0 };
+    const report: TickReport = { checkpoints: 0, sampleChunks: 0, rollupChunks: 0 };
     const sampleRows: SampleChunkRow[] = [];
     const rollupRows: RollupChunkRow[] = [];
     const rawDone: Array<[string, number]> = [];
-    const rollupDone: Array<[string, number]> = [];
-    const stateRows: HistoryStateRow[] = [];
+    const fiveMinuteDone: Array<[string, number]> = [];
+    const hourlyDone: Array<[string, number]> = [];
     const currentHour = Math.floor(now / HOUR_MS) * HOUR_MS;
     const currentDay = utcDayStart(now);
+    const currentMonth = utcMonthStart(now);
 
     for (const serverId of this.knownServerIds) {
       const state = await this.state(serverId);
-      const writtenBefore = state.r2WrittenThrough;
-      const confirmedBefore = state.r2ConfirmedThrough;
       for (const [hour, samples] of state.rawHours) {
         if (hour >= currentHour || samples.length === 0) continue;
         sampleRows.push({ server_id: serverId, chunk_ts: hour, n: samples.length, data: encodeChunk('samples', samples.map(sampleRecord)) });
@@ -356,42 +332,38 @@ export class HistoryWriter {
         if (day >= currentDay) continue;
         flushDay(state, day);
         const five = state.fiveMinuteDays.get(day) ?? [];
-        const hours = state.hourlyDays.get(day) ?? [];
-        if (five.length === 0 && hours.length === 0) continue;
-        rollupRows.push({ server_id: serverId, resolution: '5m', chunk_ts: day, n: five.length, data: encodeRollupChunk(five) });
-        rollupRows.push({ server_id: serverId, resolution: '1h', chunk_ts: day, n: hours.length, data: encodeRollupChunk(hours) });
-        rollupDone.push([serverId, day]);
-        const dayEnd = day + DAY_MS;
-        try {
-          if (state.r2WrittenThrough < dayEnd) {
-            await this.env.HISTORY.put(chunkKey(serverId, day), encodeRollupChunk(hours));
-            state.r2WrittenThrough = Math.max(state.r2WrittenThrough, dayEnd);
-            state.r2ConfirmedThrough = Math.max(state.r2ConfirmedThrough, dayEnd);
-            report.r2Writes += 1;
-          }
-          const monthEnd = new Date(Date.UTC(new Date(day).getUTCFullYear(), new Date(day).getUTCMonth() + 1, 1)).getTime();
-          if (monthEnd <= now && state.r2WrittenThrough < monthEnd) {
-            const month = new Date(day).toISOString().slice(0, 7);
-            const monthHours = [...state.hourlyDays.entries()].filter(([hourDay]) => new Date(hourDay).toISOString().slice(0, 7) === month).flatMap(([, buckets]) => buckets);
-            await this.env.HISTORY.put(monthKey(serverId, day), encodeRollupChunk(monthHours));
-            state.r2WrittenThrough = Math.max(state.r2WrittenThrough, monthEnd);
-            state.r2ConfirmedThrough = Math.max(state.r2ConfirmedThrough, monthEnd);
-            report.r2Writes += 1;
-          }
-        } catch {
-          // The temporary 1h row remains and the next tick retries the object.
+        if (five.length > 0) {
+          rollupRows.push({ server_id: serverId, resolution: '5m', chunk_ts: day, n: five.length, data: encodeRollupChunk(five) });
         }
+        fiveMinuteDone.push([serverId, day]);
       }
-      if (state.r2WrittenThrough !== writtenBefore || state.r2ConfirmedThrough !== confirmedBefore) {
-        stateRows.push({ server_id: serverId, checkpoint_ts: state.lastCheckpointTs, r2_written_through: state.r2WrittenThrough, r2_confirmed_through: state.r2ConfirmedThrough });
+      const closedMonths = [...new Set([...state.hourlyDays.keys()]
+        .filter((day) => day < currentMonth)
+        .map(utcMonthStart))].sort((a, b) => a - b);
+      for (const month of closedMonths) {
+        const monthEnd = Date.UTC(new Date(month).getUTCFullYear(), new Date(month).getUTCMonth() + 1, 1);
+        const hours = [...state.hourlyDays.entries()]
+          .filter(([day]) => day >= month && day < monthEnd)
+          .sort(([left], [right]) => left - right)
+          .flatMap(([, buckets]) => buckets)
+          .sort((left, right) => left.ts - right.ts);
+        if (hours.length === 0) continue;
+        rollupRows.push({ server_id: serverId, resolution: '1h', chunk_ts: month, n: hours.length, data: encodeRollupChunk(hours) });
+        hourlyDone.push([serverId, month]);
       }
     }
 
-    await execute(this.env.DB, [...sampleChunkStatements(sampleRows), ...rollupChunkStatements(rollupRows), ...historyStateStatements(stateRows)]);
+    await execute(this.env.DB, [...sampleChunkStatements(sampleRows), ...rollupChunkStatements(rollupRows)]);
     report.sampleChunks = sampleRows.length;
     report.rollupChunks = rollupRows.length;
     for (const [serverId, hour] of rawDone) this.states.get(serverId)!.rawHours.delete(hour);
-    for (const [serverId, day] of rollupDone) this.states.get(serverId)!.fiveMinuteDays.delete(day);
+    for (const [serverId, day] of fiveMinuteDone) this.states.get(serverId)!.fiveMinuteDays.delete(day);
+    for (const [serverId, month] of hourlyDone) {
+      const state = this.states.get(serverId)!;
+      for (const day of state.hourlyDays.keys()) {
+        if (utcMonthStart(day) === month) state.hourlyDays.delete(day);
+      }
+    }
 
     const checkpoints: CheckpointRow[] = [];
     for (const [serverId, state] of this.states) {
@@ -405,11 +377,8 @@ export class HistoryWriter {
     }
 
     if (now % HOUR_MS === 0) {
-      const confirmed = Object.fromEntries([...this.states].map(([serverId, state]) => [serverId, state.r2ConfirmedThrough]));
-      const retention = planRetention({ now, serverIds: [...this.knownServerIds], r2ConfirmedThrough: confirmed, r2Objects: await listObjects(this.env.HISTORY) });
+      const retention = planRetention({ now });
       await execute(this.env.DB, retention.d1);
-      for (const key of retention.r2Deletes) await this.env.HISTORY.delete(key);
-      report.retained = retention.r2Deletes.length;
     }
     return report;
   }

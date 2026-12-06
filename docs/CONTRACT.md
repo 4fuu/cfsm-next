@@ -29,8 +29,8 @@ The user's three asks, in priority order:
 |---|---|---|
 | Runtime | Cloudflare Workers, TypeScript, `wrangler` 4 | Same platform as before, no servers to run |
 | Ingest + realtime | One SQLite-backed Durable Object (`Hub`). Agent sockets use the standard WebSocket API so the object keeps its open state in memory; browser sockets use the Hibernation API | Live state and fan-out in one place; batching in memory removes the per-report durable write |
-| Raw history | D1, `samples` table, one row per accepted sample | Queryable, bounded by retention |
-| Long history | R2, columnar chunk objects per server per hour | Cheap storage, no row limits; see `docs/HISTORY.md` |
+| Raw history | D1, `sample_chunks`, one row per server per UTC hour | Queryable, bounded row writes and retention |
+| Long history | D1, monthly `rollup_chunks` rows | One storage product, bounded reads and retention; see `docs/HISTORY.md` |
 | Frontend | The Glyphscape theme ported as it is (vendored at `src/render/glyphscape/`): its components, Tailwind classes and copy, rendered on the server with the data in the first response and hydrated with Preact (`preact/compat`) | The user chose this theme for its look and asked that it be kept, not reinterpreted; server rendering keeps the first paint fast |
 | Agent | Go 1.27, single static binary | Same language as the installed agent; portable |
 | Tests | `node --test` with TypeScript (Node 26 runs `.ts` natively) | No extra test framework |
@@ -194,17 +194,14 @@ D1 tables (names are fixed):
   chunk_ts)) WITHOUT ROWID`. `chunk_ts` is the hour start in ms. `data` holds fixed-width
   little-endian sample records with a version byte at offset 0.
 - `rollup_chunks` — rollup buckets packed into one row per server per resolution per UTC
-  day: `(server_id TEXT, resolution TEXT, chunk_ts INTEGER, n INTEGER, data BLOB, PRIMARY
-  KEY (server_id, resolution, chunk_ts)) WITHOUT ROWID`. `resolution` is `5m` or `1h`.
-  A `1h` row is temporary: it is deleted once the R2 object for that server-day is
-  confirmed.
-- `history_state` — one row per server: `(server_id TEXT PRIMARY KEY, checkpoint_ts
-  INTEGER, r2_written_through INTEGER, r2_confirmed_through INTEGER) WITHOUT ROWID`.
+  period: `(server_id TEXT, resolution TEXT, chunk_ts INTEGER, n INTEGER, data BLOB,
+  PRIMARY KEY (server_id, resolution, chunk_ts)) WITHOUT ROWID`. `resolution` is `5m`
+  or `1h`; `5m` uses one row per UTC day and `1h` uses one row per UTC month.
 - `checkpoints` — the Hub's open state, one row per server, rewritten at most every 10
   minutes: `(server_id TEXT PRIMARY KEY, ts INTEGER, data BLOB) WITHOUT ROWID`. `data`
-  holds the latest sample, the current hour's raw samples, the reducer states, and the
-  open day buckets for `5m` and `1h`. It is the only thing that makes the Hub restartable
-  without losing more than the checkpoint interval.
+  holds the latest sample, the current hour's raw samples, the reducer states, the open
+  `5m` day buckets, and the open `1h` month buckets. It is the only thing that makes the
+  Hub restartable without losing more than the checkpoint interval.
 - `settings` — `key TEXT PRIMARY KEY, value TEXT`, with `site_options` JSON as before.
 - `webhook_events` — idempotency for the notification webhook.
 - `sessions` — optional server-side session store; only if the signed cookie is not
@@ -214,15 +211,13 @@ D1 limits that shape the code: 100 bound parameters per statement, 100 columns p
 table, 50 queries per invocation on the free plan, 500 MB per database on the free plan
 (10 GB paid). Use `db.batch()` for multi-statement writes.
 
-R2 layout for long history is in `docs/HISTORY.md`.
-
 ## Retention (decided)
 
 | Tier | Resolution | Where | Kept |
 |---|---|---|---|
 | Raw | as reported, at most one sample per 10 s | D1 `sample_chunks`, one row per server-hour | 48 hours |
 | 5-minute rollup | 300 s | D1 `rollup_chunks`, one row per server-day | 1 year |
-| 1-hour rollup | 3600 s | R2, daily and monthly objects | 5 years |
+| 1-hour rollup | 3600 s | D1, one `rollup_chunks` row per server-month | 5 years |
 
 The 1-minute rollup is computed in memory as the intermediate step between raw samples
 and the 5-minute bucket. It is not stored.
@@ -241,7 +236,7 @@ must all still work.
   is connected, as the old hub was.
 - No durable write on the report path. The Hub's alarm (every 30 s) calls the history
   writer's `tick(now)`, which rewrites one `checkpoints` row per server at most every 10
-  minutes and writes a closed chunk row when an hour or a day closes.
+  minutes and writes a closed chunk row when an hour, day, or month closes.
 - A restart of the Hub loses at most the checkpoint interval (10 minutes) of samples.
 - A sample is rejected (`400`) only if the body is malformed, `id` is unknown, or the
   secret is wrong (`401`). Missing metric fields default as in the old project.
