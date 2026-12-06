@@ -4,7 +4,7 @@ function parseArgs(argv, requireTarget = true) {
   const options = {
     base: null,
     id: null,
-    secret: process.env.CFSM_API_SECRET || null,
+    secret: null,
     agents: 6,
     subscribers: 2,
     intervalMs: 1000,
@@ -31,7 +31,7 @@ function parseArgs(argv, requireTarget = true) {
   if (positional[2]) options.secret = positional[2];
   if (positional.length > 3) throw new Error(`Too many positional arguments: ${positional[3]}`);
   if (requireTarget && !options.help && (!options.base || !options.id || !options.secret)) {
-    throw new Error('Usage: hub.mjs <base-url> <server-id> <secret|CFSM_API_SECRET> [--agents 6] [--subscribers 2] [--interval-ms 1000] [--duration-ms 10000] [--transport both|http|ws] [--debug-path /api/bench/counters] [--out result.json]');
+    throw new Error('Usage: hub.mjs <base-url> <server-id> <throwaway-secret> [--agents 6] [--subscribers 2] [--interval-ms 1000] [--duration-ms 10000] [--transport both|http|ws] [--debug-path /api/bench/counters] [--out result.json]');
   }
   if (!['http', 'ws', 'both'].includes(options.transport)) throw new Error('--transport must be http, ws, or both');
   for (const key of ['agents', 'subscribers']) {
@@ -40,7 +40,7 @@ function parseArgs(argv, requireTarget = true) {
   if (!Number.isFinite(options.intervalMs) || options.intervalMs < 1) throw new Error('--interval-ms must be at least 1');
   if (!Number.isFinite(options.durationMs) || options.durationMs < 100) throw new Error('--duration-ms must be at least 100');
   options.base = options.base?.replace(/\/$/, '');
-  if (requireTarget && !isLocalUrl(options.base)) throw new Error('Hub benchmarks are local-only; use a throwaway server ID in wrangler dev');
+  if (requireTarget && !options.help && !isLocalUrl(options.base)) throw new Error('Hub benchmarks are local-only; use a throwaway server ID in wrangler dev');
   return options;
 }
 
@@ -229,7 +229,7 @@ export async function runHub(rawOptions) {
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.help) {
-    console.log('Usage: hub.mjs <base-url> <server-id> <secret|CFSM_API_SECRET> [--agents 6] [--subscribers 2] [--interval-ms 1000] [--duration-ms 10000] [--transport both|http|ws] [--debug-path /api/bench/counters] [--out result.json]');
+    console.log('Usage: hub.mjs <base-url> <server-id> <throwaway-secret> [--agents 6] [--subscribers 2] [--interval-ms 1000] [--duration-ms 10000] [--transport both|http|ws] [--debug-path /api/bench/counters] [--out result.json]');
     return;
   }
   const report = await runHub(options);
