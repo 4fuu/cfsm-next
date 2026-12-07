@@ -723,7 +723,7 @@ export class Hub extends DurableObject<Env> {
     }
   }
 
-  private browserMessage(ws: WebSocket, attachment: BrowserAttachment, message: string | ArrayBuffer): void {
+  private async browserMessage(ws: WebSocket, attachment: BrowserAttachment, message: string | ArrayBuffer): Promise<void> {
     let frame: ClientFrame;
     try { frame = JSON.parse(typeof message === 'string' ? message : new TextDecoder().decode(message)) as ClientFrame; } catch {
       this.send(ws, { type: 'error', code: 400, error: 'Invalid JSON' });
@@ -731,6 +731,11 @@ export class Hub extends DurableObject<Env> {
     }
     if (frame.type === 'ping') {
       this.send(ws, { type: 'pong', ts: frame.ts });
+      return;
+    }
+    // A socket that outlived a Hub restart is the first thing to wake it.
+    try { await this.ensureLoaded(); } catch {
+      this.send(ws, { type: 'error', code: 503, error: 'Hub unavailable' });
       return;
     }
     if (frame.type === 'activity') {
@@ -759,7 +764,7 @@ export class Hub extends DurableObject<Env> {
     this.durableObjectRequests += 1;
     const attachment = ws.deserializeAttachment() as Attachment | null;
     if (attachment?.kind === 'agent') await this.agentMessage(ws, attachment, message);
-    else if (attachment?.kind === 'browser') this.browserMessage(ws, attachment, message);
+    else if (attachment?.kind === 'browser') await this.browserMessage(ws, attachment, message);
   }
 
   override async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {

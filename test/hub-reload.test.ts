@@ -795,3 +795,23 @@ test('hidden servers reach only the browser sockets the Worker marked as authent
   assert.deepEqual(presence(anonymous), ['shown']);
   assert.deepEqual(presence(admin), ['hidden', 'shown']);
 });
+
+test('a browser socket that outlives a Hub restart gets its snapshot and wakes the agents', async () => {
+  const Hub = await loadHub();
+  const db = new D1Adapter();
+  const env = { DB: db as unknown as D1Database, API_SECRET: 'reload-secret' };
+  const storage = new ObjectStorage();
+  db.db.prepare("INSERT INTO servers (id, name) VALUES ('reported', 'Reported')").run();
+  const browser = socketOf('browser', { scope: 'ids', ids: ['reported'], active: false });
+  const agent = socketOf('agent', { authenticated: true, serverId: 'reported', watched: true, watchTier: 'hidden' });
+  const ctx = { storage, getWebSockets: () => [browser.ws, agent.ws] };
+  await new Hub(ctx, env).fetch(new Request('https://hub/state'));
+
+  const restarted = new Hub(ctx, env);
+  agent.frames.length = 0;
+  await restarted.webSocketMessage(browser.ws, JSON.stringify({ type: 'activity', active: true }));
+  assert.deepEqual(agent.parsed().map((frame) => [frame.type, frame.tier]), [['watch', 'active'], ['report_now', undefined]]);
+  await restarted.webSocketMessage(browser.ws, JSON.stringify({ type: 'subscribe', ids: ['reported'] }));
+  const snapshot = browser.parsed().find((frame) => frame.type === 'snapshot');
+  assert.deepEqual((snapshot?.servers as Array<{ id: string }>).map((server) => server.id), ['reported']);
+});
