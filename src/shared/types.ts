@@ -315,11 +315,12 @@ export type HubFrame =
   | { type: 'tick'; ts: number; servers: LiveServer[] }
   | { type: 'batchUpdate'; ts: number; updates: Array<{ serverId: string; samples: Array<{ ts: number; data: Record<string, unknown> }> }> }
   | { type: 'presence'; ts: number; servers: Array<{ id: string; online: boolean; lastSeenTs: number }> }
-  | { type: 'watch'; ts: number; serverId: string; active: boolean };
+  | { type: 'watch'; ts: number; serverId: string; active: boolean; tier?: 'active' | 'hidden' | 'none' };
 
 export type ClientFrame =
   | { type: 'subscribe'; scope: 'all' }
   | { type: 'subscribe'; ids: string[] }
+  | { type: 'activity'; active: boolean }
   | { type: 'ping'; ts: number };
 
 /** One bucket of a history query. Rollup fields are present only for rollup tiers. */

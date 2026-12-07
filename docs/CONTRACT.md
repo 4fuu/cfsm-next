@@ -26,7 +26,7 @@ The user's three asks, in priority order:
 | Layer | Choice | Why |
 |---|---|---|
 | Runtime | Cloudflare Workers, TypeScript, `wrangler` 4 | Same platform as before, no servers to run |
-| Ingest + realtime | One SQLite-backed Durable Object (`Hub`). Agent sockets use the standard WebSocket API so the object keeps its open state in memory; browser sockets use the Hibernation API | Live state and fan-out in one place; batching in memory removes the per-report durable write |
+| Ingest + realtime | One SQLite-backed Durable Object (`Hub`). Agent and browser sockets use the WebSocket Hibernation API; presence changes use a Durable Object alarm | Live state and fan-out in one place; batching in memory removes the per-report durable write, and idle sockets do not keep the object billably awake |
 | Raw history | R2 chunk objects with D1 `sample_chunks` index rows, one row per server per UTC hour | Immutable bytes live in object storage; D1 keeps bounded metadata and retention |
 | Long history | R2 chunk objects with D1 `rollup_chunks` index rows | Same split for 5-minute and hourly chunks; see `docs/HISTORY.md` |
 | Frontend | The Glyphscape theme ported as it is (vendored at `src/render/glyphscape/`): its components, Tailwind classes and copy, rendered on the server with the data in the first response and hydrated with Preact (`preact/compat`) | The user chose this theme for its look and asked that it be kept, not reinterpreted; server rendering keeps the first paint fast |
@@ -134,7 +134,8 @@ install command must therefore pass the full ingest URL, as the old project does
 ### Hub → browser
 
 `GET /api/ws` upgrades to the Hub. Client frames: `{type:'subscribe', scope:'all'}` or
-`{type:'subscribe', ids:[...]}`, `{type:'ping', ts}`. Server frames:
+`{type:'subscribe', ids:[...]}`, `{type:'activity', active:boolean}`, `{type:'ping', ts}`.
+Browser visibility changes the agent reporting tier without closing the socket. Server frames:
 
 ```ts
 type HubFrame =
@@ -145,8 +146,16 @@ type HubFrame =
   | { type: 'tick'; ts: number; servers: LiveServer[] }            // legacy changed servers
   | { type: 'batchUpdate'; ts: number; updates: Array<{ serverId: string; samples: Array<{ ts: number; data: Record<string, unknown> }> }> }
   | { type: 'presence'; ts: number; servers: Array<{ id: string; online: boolean; lastSeenTs: number }> }
-  | { type: 'watch'; ts: number; serverId: string; active: boolean } // sent to agents
+  | { type: 'watch'; ts: number; serverId: string; active: boolean; tier?: 'active' | 'hidden' | 'none' } // sent to agents
 ```
+
+The Hub chooses the agent reporting interval and sends it as `nextWssReportAfterMs` in
+each acknowledgement. The agent treats that value as authoritative and keeps a local
+sample buffer for batch reports. Agent `{type:'ping', ts}` frames receive
+`{type:'pong', ts}`; the 30-second heartbeat is independent of the reporting cadence.
+Detail pages, `/api/server`, and `/api/history*` require an authenticated admin session
+even when the dashboard is public. A single-server WebSocket subscription uses
+`/api/ws?subscribe=<server-id>` and requires the same session.
 
 `LiveServer` is the per-server live state defined in `src/shared/types.ts`. `tick`
 remains for compatibility; current clients use coalesced `batchUpdate` frames and

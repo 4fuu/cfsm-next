@@ -109,15 +109,15 @@ export function TurnstileGate({
   )
 }
 
-export function PrivateAuthGate({ apiBase }: { apiBase?: string }) {
+export function PrivateAuthGate({ apiBase, detail = false }: { apiBase?: string; detail?: boolean }) {
   return (
     <div className="flex min-h-[60vh] items-center justify-center p-4">
       <Card className="w-full max-w-md flex-col items-center gap-4 bg-card p-6 text-center">
         <div className="flex size-11 items-center justify-center rounded-full bg-secondary text-foreground">
           <DoorIcon className="size-5" />
         </div>
-        <h2 className="text-base font-medium">{t("私有监控站")}</h2>
-        <p className="text-sm text-muted-foreground">{t("当前站点已关闭公开访问，请前往管理后台登录后查看。")}</p>
+        <h2 className="text-base font-medium">{detail ? t("私有详情页") : t("私有监控站")}</h2>
+        <p className="text-sm text-muted-foreground">{detail ? t("该详情页需要登录后查看，请前往管理后台登录。") : t("当前站点已关闭公开访问，请前往管理后台登录后查看。")}</p>
         <a
           href={getAdminEntryUrl(apiBase)}
           className="inline-flex h-9 items-center justify-center rounded-full bg-primary px-5 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"

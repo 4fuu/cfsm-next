@@ -41,7 +41,8 @@ describe('server-rendered status page', () => {
     expect(root.match(/data-node=/g) ?? []).toHaveLength(FIXTURE_SERVERS.length)
     expect(root).toMatch(/9\.3(?:<\/span>)?<span[^>]*>MB\/s/)
     expect(root).toMatch(/7\.3(?:<\/span>)?<span[^>]*>MB\/s/)
-    expect(root).toContain('sm:grid-cols-3 xl:grid-cols-3')
+    expect(root).toContain('grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4')
+    expect(root).not.toContain('sm:grid-cols-3 xl:grid-cols-3')
     expect(root).not.toContain('h-72')
   })
 

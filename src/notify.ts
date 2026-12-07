@@ -167,7 +167,7 @@ export async function checkOfflineNotifications(env: Env, settings: SettingsValu
   for (const server of servers) {
     if (server.offline_notify_disabled === '1') continue;
     const lastSeen = live.get(server.id)?.last_seen_ts ?? server.last_seen_ts;
-    const threshold = Math.max(notifyMinutes * 60_000, 5 * 60_000, server.report_interval * 3000);
+    const threshold = Math.max(notifyMinutes * 60_000, 6 * 60_000, server.report_interval * 3000);
     const isOffline = !lastSeen || now - lastSeen > threshold;
     if (isOffline && !state[server.id]) {
       state[server.id] = true;

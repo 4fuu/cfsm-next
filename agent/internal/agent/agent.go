@@ -45,6 +45,7 @@ type Agent struct {
 	lastMedium      time.Time
 	lastFull        time.Time
 	lastWSReport    time.Time
+	lastWSHeartbeat time.Time
 	nextWSReport    time.Time
 	lastPOSTAttempt time.Time
 	nextWSRetry     time.Time
@@ -139,6 +140,7 @@ func (a *Agent) loop(ctx context.Context) error {
 			resetTimer(timer, time.Second)
 		case <-a.wsClosed:
 			a.wsConnected = false
+			a.lastWSHeartbeat = time.Time{}
 			a.nextWSReport = time.Time{}
 			a.lastPOSTAttempt = time.Time{}
 			a.tick(ctx)
@@ -182,6 +184,18 @@ func (a *Agent) tick(ctx context.Context) {
 	}
 	collectInterval := time.Duration(cfg.EffectiveCollectInterval()) * time.Second
 	sampleDue := a.lastCollect.IsZero() || now.Sub(a.lastCollect) >= collectInterval
+	heartbeatDue := a.wsConnected && (a.lastWSHeartbeat.IsZero() || now.Sub(a.lastWSHeartbeat) >= 30*time.Second)
+	if heartbeatDue {
+		if err := a.ws.Ping(now.UnixMilli()); err != nil {
+			a.wsConnected = false
+			a.lastWSHeartbeat = time.Time{}
+			a.nextWSReport = time.Time{}
+			a.nextWSRetry = now.Add(time.Minute)
+			a.logger.Warn("websocket heartbeat failed", "error", err)
+		} else {
+			a.lastWSHeartbeat = now
+		}
+	}
 	if !reportDue && !sampleDue {
 		return
 	}
@@ -271,6 +285,7 @@ func (a *Agent) send(ctx context.Context, cfg config.Config, body []byte, prefer
 			a.nextWSRetry = time.Time{}
 			a.handleResult(cfg, result, m)
 			a.lastWSReport = now
+			a.lastWSHeartbeat = now
 			a.lastPOSTAttempt = now
 			a.nextWSReport = now.Add(result.NextWSReportAfter)
 			if result.NextWSReportAfter <= 0 {
@@ -361,6 +376,7 @@ func (a *Agent) applyConfig(current config.Config, body []byte, md5Value string,
 	a.lastMedium = time.Time{}
 	a.lastFull = time.Time{}
 	a.lastWSReport = time.Time{}
+	a.lastWSHeartbeat = time.Time{}
 	a.nextWSReport = time.Time{}
 	a.lastPOSTAttempt = time.Time{}
 	a.nextWSRetry = time.Time{}

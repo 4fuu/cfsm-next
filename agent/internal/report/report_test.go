@@ -163,13 +163,36 @@ func TestWebSocketFirstFrameAuthAndConfigAck(t *testing.T) {
 			errors <- err
 			return
 		}
-		for frames.Load() < 2 {
+		for frames.Load() < 3 {
 			payload, err := readClientFrame(buffered.Reader)
 			if err != nil {
 				errors <- err
 				return
 			}
 			frameNumber := frames.Add(1)
+			if frameNumber == 3 {
+				var ping struct {
+					Type string `json:"type"`
+					TS   int64  `json:"ts"`
+				}
+				if err := json.Unmarshal(payload, &ping); err != nil {
+					errors <- err
+					return
+				}
+				if ping.Type != "ping" || ping.TS != 123 {
+					errors <- fmt.Errorf("unexpected heartbeat: %+v", ping)
+					return
+				}
+				if err := writeServerFrame(buffered, []byte(`{"type":"pong","ts":123}`)); err != nil {
+					errors <- err
+					return
+				}
+				if err := buffered.Flush(); err != nil {
+					errors <- err
+					return
+				}
+				continue
+			}
 			var frame struct {
 				ID     string `json:"id"`
 				Secret string `json:"secret"`
@@ -250,6 +273,16 @@ func TestWebSocketFirstFrameAuthAndConfigAck(t *testing.T) {
 	}
 	if second.StatusCode != 204 || frames.Load() != 2 {
 		t.Fatalf("status=%d frames=%d, want 204 and 2", second.StatusCode, frames.Load())
+	}
+	if err := client.Ping(123); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for frames.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if frames.Load() != 3 {
+		t.Fatalf("frames=%d, want 3 including heartbeat", frames.Load())
 	}
 	select {
 	case err := <-errors:

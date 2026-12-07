@@ -6,7 +6,10 @@ import type { HydrationState } from '../document.tsx'
 import { startLiveUpdates } from '../live-dom.ts'
 
 class FakeWebSocket {
+  static OPEN = 1
+  static CLOSED = 3
   static instances: FakeWebSocket[] = []
+  readyState = 0
   onopen: (() => void) | null = null
   onmessage: ((event: { data: string }) => void) | null = null
   onclose: (() => void) | null = null
@@ -17,11 +20,17 @@ class FakeWebSocket {
     FakeWebSocket.instances.push(this)
   }
 
+  open() {
+    this.readyState = FakeWebSocket.OPEN
+    this.onopen?.()
+  }
+
   send(data: string) {
     this.sent.push(data)
   }
 
   close() {
+    this.readyState = FakeWebSocket.CLOSED
     this.onclose?.()
   }
 
@@ -51,6 +60,15 @@ describe('live DOM updates', () => {
     const controller = startLiveUpdates(state)
     const socket = FakeWebSocket.instances[0]!
     expect(socket).toBeDefined()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    socket.open()
+    expect(socket.sent.map((frame) => JSON.parse(frame))).toContainEqual({ type: 'activity', active: true })
+    visibility.mockReturnValue('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(socket.sent.map((frame) => JSON.parse(frame))).toContainEqual({ type: 'activity', active: false })
+    visibility.mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(socket.sent.map((frame) => JSON.parse(frame))).toContainEqual({ type: 'activity', active: true })
     expect(document.querySelector('[data-live="load"]')?.textContent).toBe('负载 0.24 0.14 0.10')
     expect(document.querySelector('[data-live="cpu"]')?.textContent).toBe('2.5 %')
 

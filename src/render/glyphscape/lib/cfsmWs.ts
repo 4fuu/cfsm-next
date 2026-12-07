@@ -234,10 +234,8 @@ export class CfsmWsManager {
     this.startHeartbeat()
     this.armSessionTimeout()
 
-    if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
-      for (const target of this.targets) {
-        this.connectTarget(target)
-      }
+    for (const target of this.targets) {
+      this.connectTarget(target)
     }
   }
 
@@ -304,11 +302,17 @@ export class CfsmWsManager {
     }
   }
 
+  private sendActivity(active: boolean) {
+    for (const ws of this.sockets.values()) {
+      try { ws.send(JSON.stringify({ type: 'activity', active })) } catch { /* socket closed */ }
+    }
+  }
+
   private startHeartbeat() {
     this.clearHeartbeat()
     this.lastFrameAt = Date.now()
     this.heartbeatTimer = window.setInterval(() => {
-      if (Date.now() - this.lastFrameAt > STALE_MS) {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'hidden' && Date.now() - this.lastFrameAt > STALE_MS) {
         this.callbacks.onStatusChange?.(false)
         this.closeAllSockets()
         for (const target of this.targets) this.connectTarget(target)
@@ -350,13 +354,14 @@ export class CfsmWsManager {
     this.visibilityListener = () => {
       if (this.stopped || this.timedOutByUserLimit) return
       if (document.visibilityState === 'hidden') {
-        this.closeAllSockets()
+        this.sendActivity(false)
       } else if (document.visibilityState === 'visible') {
+        this.sendActivity(true)
         void Promise.resolve(this.callbacks.onVisibilityRestored()).finally(() => {
           if (this.stopped || this.timedOutByUserLimit) return
           this.attempts.clear()
           for (const target of this.targets) {
-            this.connectTarget(target)
+            if (!this.sockets.has(target.baseUrl)) this.connectTarget(target)
           }
         })
       }
@@ -389,6 +394,7 @@ export class CfsmWsManager {
     const subscribe = () => {
       const ids = (target.scope === 'single' ? [target.serverId ?? target.ids[0]] : target.ids).filter((id): id is string => Boolean(id)).slice(0, 500)
       ws.send(JSON.stringify({ type: 'subscribe', scope: 'all', ids }))
+      ws.send(JSON.stringify({ type: 'activity', active: typeof document === 'undefined' || document.visibilityState !== 'hidden' }))
     }
 
     ws.onopen = () => {

@@ -39,7 +39,7 @@ Public IPv4/IPv6 discovery uses only the configured worker origin at `/cdn-cgi/t
 
 `auto` connects to `/update` with WebSocket and falls back to POST. The first WebSocket frame carries `id` and `secret`; later frames omit them. Every transport sends `X-Agent-Version`, `X-Agent-Config-Schema`, and `X-Agent-Config-Md5`. A `200` form body is range-checked, its MD5 is verified against the body, and the accepted MD5 is persisted. `401`, `403`, and `404` pause both transports for 120 seconds.
 
-Samples are lightweight CPU/memory/network points. The in-memory ring keeps at most 300 samples and is cleared after each report attempt.
+Samples are lightweight CPU/memory/network points. The in-memory ring keeps at most 300 samples and is cleared after each report attempt. While idle, the ring therefore covers a five-minute batch at the default two-second collect interval.
 
 ## Install
 
@@ -53,7 +53,7 @@ For a private repository, authenticate the script download as well as the releas
 
 The installer supports systemd, OpenRC, and a detached no-init fallback. Common upstream flags are accepted, including `-instance`, `-interval`, `-collect_interval`, `-wss_report_interval`, `-ct`, `-cu`, `-cm`, `-bd`/`-bgp`, `-node_1` through `-node_4`, `-interface`, `-reset_day`, `-connection_mode`, `-ping_mode`, `-ping_source`, `-ua`, `-rx_correction`, and `-tx_correction`. Automatic updates are intentionally rejected because runtime network access is limited to the worker and probe targets.
 
-In auto WebSocket mode the agent follows the Hub's `nextWssReportAfterMs`: it uses the fast interval only while a browser subscribes to that server and backs off to the normal report interval otherwise. A `watch` frame wakes it immediately when a browser opens or closes. Every report carries `config_schema` and `config_md5`, so a successful configuration update is not repeated on the next frame. Probe hostnames are cached for 5 minutes to avoid repeating DNS lookups on every 5-second round.
+In auto WebSocket mode the Hub owns the reporting cadence. The agent follows `nextWssReportAfterMs` from each acknowledgement and does not hard-code the active, hidden-page, or idle intervals. A `watch` frame wakes it immediately when browser presence or visibility changes. The agent sends a lightweight heartbeat every 30 seconds; the Hub replies with `pong`, so neither side needs a fixed reporting frequency to keep the connection alive. Every report carries `config_schema` and `config_md5`, so a successful configuration update is not repeated on the next frame. Probe hostnames are cached for 5 minutes to avoid repeating DNS lookups on every 5-second round.
 
 ```sh
 cfsm-agent install -id=SERVER_ID -secret=SECRET -url=WORKER_URL -instance=eth1

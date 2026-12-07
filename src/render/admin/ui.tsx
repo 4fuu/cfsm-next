@@ -195,16 +195,9 @@ export function AdminShell({ lang, siteTitle, logoUrl, footer, version, section,
       <footer className="mx-auto w-full max-w-[1320px] px-4 pt-4 pb-10 text-center text-xs text-muted-foreground sm:px-6">
         {footer?.trim() && <p className="mb-1 break-words">{footer.trim()}</p>}
         <p>
-          <a className="hover:text-foreground" href="https://github.com/huilang-me/CF-Server-Monitor/" target="_blank" rel="noreferrer" title={version ? `Version ${version}` : 'CF Server Monitor'}>
-            Powered by CF Server Monitor
+          <a className="hover:text-foreground" href="https://github.com/4fuu/cfsm-next" target="_blank" rel="noreferrer" title={version ? `Version ${version}` : 'cfsm-next'}>
+            Powered by cfsm-next
           </a>
-          <span className="mx-1.5 opacity-50">·</span>
-          <a className="hover:text-foreground" href="https://github.com/Sa3ura/cfsm-theme-glyphscape" target="_blank" rel="noreferrer">cfsm-theme-glyphscape</a>
-          {' '}
-          <span className="opacity-75">
-            ({t(lang, 'basedOn')}{' '}
-            <a className="hover:text-foreground" href="https://github.com/Ethan2258/monitor-theme-Glyphscape" target="_blank" rel="noreferrer">Glyphscape</a>)
-          </span>
         </p>
       </footer>
     </div>

@@ -149,10 +149,10 @@ export interface AccessResult {
   response?: Response;
 }
 
-export async function authorizeDataRequest(request: Request, env: AuthEnv, settings: SettingsValues, options: { bypassTurnstile?: boolean; configWithoutTokenBypass?: boolean } = {}): Promise<AccessResult> {
+export async function authorizeDataRequest(request: Request, env: AuthEnv, settings: SettingsValues, options: { bypassTurnstile?: boolean; configWithoutTokenBypass?: boolean; requireAuthorized?: boolean } = {}): Promise<AccessResult> {
   const appPassword = hasAppPassword(request, settings);
   const authorized = appPassword || await checkAuth(request, env, settings);
-  if (settings.is_public !== 'true' && !authorized) {
+  if ((settings.is_public !== 'true' || options.requireAuthorized) && !authorized) {
     return { authorized, appPassword, verified: false, turnstileVerified: null, response: Response.json({ error: 'Unauthorized', code: 401 }, { status: 401 }) };
   }
   if (settings.turnstile_enabled !== 'true' || options.bypassTurnstile || appPassword) {

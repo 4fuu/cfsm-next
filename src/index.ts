@@ -131,6 +131,7 @@ function pageCss(env: Env, route: 'dashboard' | 'detail' | 'admin'): Promise<str
 async function renderPage(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const started = performance.now();
   const url = new URL(request.url);
+  const detail = url.pathname.startsWith('/s/');
   const id = env.HUB.idFromName('global');
   const response = await env.HUB.get(id).fetch(new Request('https://hub/page'));
   if (!response.ok) {
@@ -148,18 +149,20 @@ async function renderPage(request: Request, env: Env, ctx: ExecutionContext): Pr
   }
   const data = await response.json<{ servers: LiveServer[]; settings: SettingsValues }>();
   const config = siteConfigFromSettings(data.settings, false, false, null);
-  const access = await authorizeDataRequest(request, env, data.settings);
+  const access = await authorizeDataRequest(request, env, data.settings, { requireAuthorized: detail });
   const lang = requestedLang(request, config.default_language);
-  const css = await pageCss(env, url.pathname.startsWith('/s/') ? 'detail' : 'dashboard');
+  const css = await pageCss(env, detail ? 'detail' : 'dashboard');
   if (access.response) {
+    const status = access.response.status;
+    const config = siteConfigFromSettings(data.settings, access.authorized, access.verified, access.turnstileVerified);
     const page = new Response(await renderStatusPage({
-      config: siteConfigFromSettings(data.settings, access.authorized, access.verified, access.turnstileVerified),
+      config: detail ? { ...config, is_public: false } : config,
       servers: [],
       now: Date.now(),
       lang,
-      route: { id: null, tab: 'resources' },
+      route: { id: detail ? decodeURIComponent(url.pathname.slice(3)) : null, tab: url.searchParams.get('tab') === 'latency' ? 'latency' : 'resources' },
       css,
-    }), { status: access.response.status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+    }), { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
     page.headers.set('x-cfsm-render-ms', (performance.now() - started).toFixed(2));
     return page;
   }
@@ -168,7 +171,7 @@ async function renderPage(request: Request, env: Env, ctx: ExecutionContext): Pr
   let route: { id: string | null; tab: 'resources' | 'latency' } = { id: null, tab: 'resources' };
   let history: Awaited<ReturnType<typeof loadHistory>> | undefined;
   let notFound = false;
-  if (url.pathname.startsWith('/s/')) {
+  if (detail) {
     const serverId = decodeURIComponent(url.pathname.slice(3));
     const server = servers.find(item => item.id === serverId);
     route = { id: serverId, tab: url.searchParams.get('tab') === 'latency' ? 'latency' : 'resources' };
@@ -231,11 +234,11 @@ function renderPageOnce(request: Request, env: Env, ctx: ExecutionContext): Prom
 }
 
 async function handlePage(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-  const bypass = env.BENCH_COUNTERS === 'true' && new URL(request.url).searchParams.has('__bench_no_cache');
-  if (env.PAGE_CACHE !== 'false' && !bypass) {
+  const url = new URL(request.url);
+  const bypass = env.BENCH_COUNTERS === 'true' && url.searchParams.has('__bench_no_cache');
+  if (env.PAGE_CACHE !== 'false' && !bypass && !url.pathname.startsWith('/s/')) {
     const cached = await matchPage(request.url);
     if (cached) {
-      const url = new URL(request.url);
       const explicit = url.searchParams.has('lang') || url.searchParams.has('language');
       const cachedDefault = cached.response.headers.get('x-cfsm-default-language') ?? 'auto';
       const cachedLang = cached.response.headers.get('x-cfsm-lang');
@@ -275,7 +278,8 @@ export default {
     const settings = await loadSettings(env.DB);
     if (url.pathname === '/api/ws') {
       if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return json({ error: 'Expected WebSocket upgrade', code: 426 }, 426);
-      const access = await authorizeDataRequest(request, env, settings, { bypassTurnstile: true });
+      const subscribe = url.searchParams.get('subscribe');
+      const access = await authorizeDataRequest(request, env, settings, { bypassTurnstile: true, requireAuthorized: Boolean(subscribe && subscribe !== 'all') });
       if (access.response) return access.response;
       const id = env.HUB.idFromName('global');
       return env.HUB.get(id).fetch(request);
@@ -340,24 +344,24 @@ export default {
     }
 
     if (url.pathname === '/api/server') {
-      const access = await authorizeDataRequest(request, env, settings);
+      const access = await authorizeDataRequest(request, env, settings, { requireAuthorized: true });
       if (access.response) return access.response;
       const id = url.searchParams.get('id');
       if (!id) return json({ error: 'Missing ID', code: 400 }, 400);
       const server = await hubServer(env, id);
-      if (!server || (!access.authorized && server.is_hidden === '1')) return json({ error: 'Server not found', code: 404 }, 404);
+      if (!server) return json({ error: 'Server not found', code: 404 }, 404);
       return json({ ...server, sysConfig: sysConfigFromSettings(settings) }, 200, dataCache(settings, access.authorized));
     }
 
     if (url.pathname === '/api/history' || url.pathname === '/api/history/all') {
-      const access = await authorizeDataRequest(request, env, settings);
+      const access = await authorizeDataRequest(request, env, settings, { requireAuthorized: true });
       if (access.response) return access.response;
       const id = url.searchParams.get('id');
       const hours = Number(url.searchParams.get('hours') ?? 24);
       if (!id) return json({ error: 'Missing ID', code: 400 }, 400);
       if (!HISTORY_RANGES.some(range => range.hours === hours)) return json({ error: 'Invalid hours', code: 400 }, 400);
       const server = await getServer(env.DB, id);
-      if (!server || (!access.authorized && server.is_hidden === '1')) return json({ error: 'Server not found', code: 404 }, 404);
+      if (!server) return json({ error: 'Server not found', code: 404 }, 404);
       const now = Date.now();
       const open = await hubHistoryServer(env, id, now - hours * 3_600_000, now);
       const history = await loadHistory(env, { id, hours, now, open: open.points });

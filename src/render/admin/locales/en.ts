@@ -2,7 +2,6 @@ import type { MessageKey } from './zh.ts'
 
 const messages: Record<MessageKey, string> = {
   admin: 'Admin',
-  basedOn: 'based on',
   login: 'Log in',
   logout: 'Log out',
   username: 'Username',

@@ -94,6 +94,7 @@ async function loadHub() {
   return (await import(`${pathToFileURL(bundle).href}?${Date.now()}`)).Hub as new (ctx: unknown, env: unknown) => {
     fetch(request: Request): Promise<Response>;
     alarm(): Promise<void>;
+    webSocketMessage(ws: WebSocket, message: string): Promise<void>;
   };
 }
 
@@ -206,7 +207,7 @@ test('browser subscribers receive incremental batchUpdate frames', async () => {
   assert.equal(updates[0]?.samples[0]?.data.is_online, true);
 });
 
-test('presence timers stay independent for each reported server', async (t) => {
+test('presence alarms report each offline server once', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const Hub = await loadHub();
   const db = new D1Adapter();
@@ -231,7 +232,9 @@ test('presence timers stay independent for each reported server', async (t) => {
     assert.equal(report.status, 200);
   }
   sent.length = 0;
-  t.mock.timers.tick(301_000);
+  t.mock.timers.tick(361_000);
+  await hub.alarm();
+  await hub.alarm();
   const presence = sent.map((frame) => JSON.parse(frame) as { type: string; servers?: Array<{ id: string; online: boolean }> })
     .filter((frame) => frame.type === 'presence')
     .flatMap((frame) => frame.servers ?? []);
@@ -369,7 +372,7 @@ test('the agent ack hints a full report on the report cadence', async () => {
   const ctx = { storage, getWebSockets: () => [] };
   const hub = new Hub(ctx, env);
   const sent: string[] = [];
-  const ws = { send: (data: string) => { sent.push(data); }, close: () => {} } as unknown as WebSocket;
+  const ws = { send: (data: string) => { sent.push(data); }, serializeAttachment: () => {}, close: () => {} } as unknown as WebSocket;
   await (hub as unknown as { agentMessage(ws: WebSocket, attachment: unknown, message: string): Promise<void> }).agentMessage(
     ws,
     { kind: 'agent', authenticated: false, schema: 7, md5: '00' },
@@ -379,9 +382,66 @@ test('the agent ack hints a full report on the report cadence', async () => {
   assert.ok(ack, 'an ack frame is sent');
   assert.equal(ack.ua, 'cfsm');
   assert.equal(ack.persisted, true);
-  assert.equal(ack.nextD1WriteAfterMs, 60_000);
-  assert.equal(ack.nextWssReportAfterMs, 60_000);
+  assert.equal(ack.nextD1WriteAfterMs, 300_000);
+  assert.equal(ack.nextWssReportAfterMs, 300_000);
   assert.equal(typeof (ack.payload as Record<string, unknown>).collect_interval, 'number');
+});
+
+test('an authenticated agent socket resumes after the Hub hibernates', async () => {
+  const Hub = await loadHub();
+  const db = new D1Adapter();
+  const env = { DB: db as unknown as D1Database, API_SECRET: 'reload-secret' };
+  const storage = new ObjectStorage();
+  db.db.prepare('INSERT INTO servers (id, name) VALUES (?, ?)').run('reported', 'Reported');
+  let attachment: Record<string, unknown> = { kind: 'agent', authenticated: true, serverId: 'reported', schema: 7, md5: '00', agentVersion: '1.2.0', watched: false };
+  const sent: string[] = [];
+  const ws = {
+    send: (data: string) => sent.push(data),
+    serializeAttachment: (next: unknown) => { attachment = next as Record<string, unknown>; },
+    deserializeAttachment: () => attachment,
+    close: () => {},
+  } as unknown as WebSocket;
+  const ctx = { storage, getWebSockets: () => [ws] };
+  const before = new Hub(ctx, env);
+  await before.fetch(new Request('https://hub/state'));
+
+  const restarted = new Hub(ctx, env);
+  await restarted.webSocketMessage(ws, JSON.stringify({ metrics: { cpu: 44 }, config_schema: 7, config_md5: '00' }));
+  const ack = sent.map((frame) => JSON.parse(frame) as Record<string, unknown>).find((frame) => frame.type === 'ack');
+  assert.equal(ack?.persisted, true);
+  assert.equal(attachment.authenticated, true);
+  assert.equal(attachment.serverId, 'reported');
+  const body = await (await restarted.fetch(new Request('https://hub/state'))).json() as { servers: Array<{ cpu: number }> };
+  assert.equal(body.servers[0]?.cpu, 44);
+});
+
+test('browser activity changes the agent watch tier and agent ping gets a pong', async () => {
+  const Hub = await loadHub();
+  const db = new D1Adapter();
+  const env = { DB: db as unknown as D1Database, API_SECRET: 'reload-secret' };
+  const storage = new ObjectStorage();
+  let browserAttachment: Record<string, unknown> = { kind: 'browser', scope: 'ids', ids: ['reported'], active: true };
+  const browser = {
+    serializeAttachment: (next: unknown) => { browserAttachment = next as Record<string, unknown>; },
+    deserializeAttachment: () => browserAttachment,
+    send: () => {},
+    close: () => {},
+  } as unknown as WebSocket;
+  const sent: string[] = [];
+  const agent = {
+    serializeAttachment: () => {},
+    deserializeAttachment: () => ({ kind: 'agent', authenticated: true, serverId: 'reported', watched: true, watchTier: 'active' }),
+    send: (data: string) => sent.push(data),
+    close: () => {},
+  } as unknown as WebSocket;
+  const hub = new Hub({ storage, getWebSockets: () => [browser, agent] }, env);
+  await hub.webSocketMessage(browser, JSON.stringify({ type: 'activity', active: false }));
+  assert.equal(browserAttachment.active, false);
+  const watch = sent.map((frame) => JSON.parse(frame) as Record<string, unknown>).find((frame) => frame.type === 'watch');
+  assert.equal(watch?.tier, 'hidden');
+  assert.equal(watch?.active, true);
+  await hub.webSocketMessage(agent, JSON.stringify({ type: 'ping', ts: 123 }));
+  assert.deepEqual(JSON.parse(sent.at(-1)!), { type: 'pong', ts: 123 });
 });
 
 test('fast report hints follow the browser subscription for that server', async () => {
@@ -392,21 +452,27 @@ test('fast report hints follow the browser subscription for that server', async 
   db.db.prepare('INSERT INTO servers (id, name) VALUES (?, ?)').run('reported', 'Reported');
   db.db.prepare('INSERT INTO servers (id, name) VALUES (?, ?)').run('other', 'Other');
   let ids = ['other'];
-  const browser = { deserializeAttachment: () => ({ kind: 'browser', scope: 'ids', ids }) } as unknown as WebSocket;
+  let active = true;
+  const browser = { deserializeAttachment: () => ({ kind: 'browser', scope: 'ids', ids, active }) } as unknown as WebSocket;
   const ctx = { storage, getWebSockets: () => [browser] };
   const hub = new Hub(ctx, env);
   const sent: string[] = [];
-  const ws = { send: (data: string) => { sent.push(data); }, close: () => {} } as unknown as WebSocket;
+  const ws = { send: (data: string) => { sent.push(data); }, serializeAttachment: () => {}, close: () => {} } as unknown as WebSocket;
   const message = JSON.stringify({ id: 'reported', secret: 'reload-secret', metrics: { cpu: 1 }, config_schema: 7, config_md5: '00' });
   const agentMessage = (hub as unknown as { agentMessage(ws: WebSocket, attachment: unknown, message: string): Promise<void> }).agentMessage.bind(hub);
   await agentMessage(ws, { kind: 'agent', authenticated: false, schema: 7, md5: '00' }, message);
   let ack = sent.map((frame) => JSON.parse(frame) as Record<string, unknown>).find((frame) => frame.type === 'ack');
-  assert.equal(ack?.nextWssReportAfterMs, 60_000);
+  assert.equal(ack?.nextWssReportAfterMs, 300_000);
   ids = ['reported'];
   sent.length = 0;
   await agentMessage(ws, { kind: 'agent', authenticated: false, schema: 7, md5: '00' }, message);
   ack = sent.map((frame) => JSON.parse(frame) as Record<string, unknown>).find((frame) => frame.type === 'ack');
   assert.equal(ack?.nextWssReportAfterMs, 2_000);
+  active = false;
+  sent.length = 0;
+  await agentMessage(ws, { kind: 'agent', authenticated: false, schema: 7, md5: '00' }, message);
+  ack = sent.map((frame) => JSON.parse(frame) as Record<string, unknown>).find((frame) => frame.type === 'ack');
+  assert.equal(ack?.nextWssReportAfterMs, 30_000);
 });
 
 test('a report with top-level metrics and fast samples keeps the full figures', async () => {

@@ -1,6 +1,5 @@
 const messages = {
   admin: '管理后台',
-  basedOn: '基于',
   login: '登录',
   logout: '退出登录',
   username: '用户名',

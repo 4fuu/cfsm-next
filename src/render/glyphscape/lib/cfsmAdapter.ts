@@ -13,7 +13,7 @@ import { carrierName, extractServerRoutes } from './routeType'
 import { parseUnlock } from './unlock'
 
 const MB = 1024 * 1024
-export const ONLINE_THRESHOLD_MS = 5 * 60 * 1000
+export const ONLINE_THRESHOLD_MS = 6 * 60 * 1000
 
 export function parseTrafficLimitBytes(limitStr?: string): number {
   if (!limitStr) return 0

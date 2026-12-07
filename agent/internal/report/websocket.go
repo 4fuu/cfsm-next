@@ -57,6 +57,24 @@ func (w *WSClient) First() bool {
 	return w.conn == nil || !w.sent
 }
 
+func (w *WSClient) Ping(ts int64) error {
+	w.mu.Lock()
+	conn := w.conn
+	w.mu.Unlock()
+	if conn == nil {
+		return errors.New("websocket is not connected")
+	}
+	payload, err := json.Marshal(map[string]any{"type": "ping", "ts": ts})
+	if err != nil {
+		return err
+	}
+	if err := conn.WriteText(payload, wsWriteTime); err != nil {
+		w.Close()
+		return err
+	}
+	return nil
+}
+
 func (w *WSClient) Close() {
 	w.mu.Lock()
 	conn := w.conn

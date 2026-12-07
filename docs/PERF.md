@@ -155,10 +155,13 @@ pointer/keyboard interaction. The globe island starts independently after first 
 
 | Check | Result |
 |---|---|
-| Real agent, no browser for 12 s | 1 report, then the 60 s backoff |
+| Real agent, no browser for 12 s | 1 report, then the server-directed 5-minute idle cadence |
 | Real agent, one subscribed browser for 10 s | 5 live updates at the 2 s cadence |
+| Hidden browser subscription | server directs a 30-second reporting cadence without closing the socket |
 | Browser opens after the agent is idle | first incremental update in 62.83 ms |
 | Configuration update | applied once; no repeated config body or MD5 rejection |
+| Hibernatable agent socket | authenticated session resumes after a fresh Hub instance restores its attachment |
+| Presence | offline transitions are emitted once by a Durable Object alarm, without per-server timers |
 | Probe DNS | hostname answers cached for 5 minutes |
 | 1,800 samples at 2 s | 360 raw points retained; checkpoint 481,540 bytes |
 | Idle notification cron | 2 D1 queries, 0 Hub requests; cron runs every 5 min |

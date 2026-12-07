@@ -42,7 +42,7 @@ const trafficLimit = (value: unknown) => {
 }
 const ping = (value: unknown, timeout: string) => value === false || value === undefined || value === '' ? '—' : value === null ? timeout : `${Math.round(number(value))} ms`
 const deployed = (server: LiveServer) => number(server.cpu_cores) > 0 || number(server.ram_total) > 0 || number(server.disk_total) > 0
-const threshold = (server: LiveServer) => Math.max(5 * 60_000, 3 * number(server.report_interval, 60) * 1000)
+const threshold = (server: LiveServer) => Math.max(6 * 60_000, 3 * number(server.report_interval, 60) * 1000)
 
 const setText = (root: ParentNode, key: string, value: string) => {
   for (const element of root.querySelectorAll<HTMLElement>(`[data-live="${key}"]`)) {
@@ -152,6 +152,9 @@ export function startLiveUpdates(initial: HydrationState): LiveController {
     }
   }
 
+  const sendActivity = (active: boolean) => {
+    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'activity', active }))
+  }
   const connect = () => {
     if (stopped || typeof WebSocket === 'undefined') return
     if (reconnectTimer) clearTimeout(reconnectTimer)
@@ -161,6 +164,7 @@ export function startLiveUpdates(initial: HydrationState): LiveController {
       reconnectAttempt = 0
       lastFrameAt = Date.now()
       socket?.send(JSON.stringify({ type: 'subscribe', scope: 'all', ids: initial.servers.map((server) => server.id) }))
+      sendActivity(typeof document === 'undefined' || document.visibilityState !== 'hidden')
     }
     socket.onmessage = (event) => {
       lastFrameAt = Date.now()
@@ -206,12 +210,15 @@ export function startLiveUpdates(initial: HydrationState): LiveController {
   }
 
   const onVisibility = () => {
-    if (document.visibilityState === 'hidden') socket?.close()
-    else connect()
+    if (document.visibilityState === 'hidden') sendActivity(false)
+    else {
+      sendActivity(true)
+      if (!socket || socket.readyState === WebSocket.CLOSED) connect()
+    }
   }
   document.addEventListener('visibilitychange', onVisibility)
   heartbeatTimer = setInterval(() => {
-    if (Date.now() - lastFrameAt > 12_000) {
+    if (document.visibilityState !== 'hidden' && Date.now() - lastFrameAt > 12_000) {
       markStale()
       socket?.close()
       return

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { constantTimeEqual, hashPassword, md5Hex, verifyPassword } from '../src/crypto.ts';
 import { buildAgentConfig, normalizeMetrics, parseReport, toWireSamples, updateResponse } from '../src/ingest.ts';
-import { generateToken, verifyToken } from '../src/auth.ts';
+import { authorizeDataRequest, generateToken, verifyToken } from '../src/auth.ts';
 import { runNotificationChecks, sendNotification } from '../src/notify.ts';
 import { normalizedPageUrl } from '../src/cache.ts';
 import { DEFAULT_SETTINGS, normalizeSettings } from '../src/settings.ts';
@@ -39,6 +39,16 @@ test('idle notification cron skips server and Hub reads', async () => {
   assert.equal(queries.length, 2);
   assert.match(queries[0]!, /FROM settings/);
   assert.match(queries[1]!, /traffic_alert_percent/);
+});
+
+test('detail access can require authentication while the dashboard stays public', async () => {
+  const settings = { ...DEFAULT_SETTINGS, is_public: 'true', turnstile_enabled: 'false' };
+  const env = { API_SECRET: 'a-long-enough-local-test-secret' };
+  const request = new Request('https://example.test/s/node');
+  const publicAccess = await authorizeDataRequest(request, env, settings);
+  assert.equal(publicAccess.response, undefined);
+  const detailAccess = await authorizeDataRequest(request, env, settings, { requireAuthorized: true });
+  assert.equal(detailAccess.response?.status, 401);
 });
 
 test('MD5 matches the standard known vector', async () => {

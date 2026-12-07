@@ -290,6 +290,7 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
   const [configError, setConfigError] = useState<string | null>(null)
   const [sites, setSites] = useState<SiteConfigEntry[]>(() => initial ? [{ baseUrl: '', config: initial.config, status: 200 }] : [])
   const [authRequired, setAuthRequired] = useState(() => Boolean(initial && !initial.config.is_public && !initial.config.authorization))
+  const [detailAuthRequired, setDetailAuthRequired] = useState(() => Boolean(initial?.route.id))
   const [turnstileRequired, setTurnstileRequired] = useState(() => Boolean(initial?.config.turnstile_enabled && !initial.config.verified && !initial.config.authorization))
   const [wsTimedOut, setWsTimedOut] = useState(false)
   const [wsPausedByTimeout, setWsPausedByTimeout] = useState(false)
@@ -371,6 +372,20 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
 
   const canFetchServers = !configLoading && !configError && !!primaryConfig && !authRequired && !turnstileRequired
   const [open, detailTab, go, setDetailTab] = useNodeRoute(initial?.route)
+  const openNode = useCallback((id: string | null, tab: DetailTab = "resources") => {
+    if (id !== null && !authorized) {
+      setDetailAuthRequired(true)
+      setAuthRequired(true)
+      return
+    }
+    go(id, tab)
+  }, [authorized, go])
+  useEffect(() => {
+    if (open !== null && !authorized) {
+      setDetailAuthRequired(true)
+      setAuthRequired(true)
+    }
+  }, [open, authorized])
 
   const { nodes, error, wsConnected, lastUpdateAt, resumeWs, reloadNow } = useCfsmNodes({
     ready: canFetchServers,
@@ -732,7 +747,7 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
                 scope={view.inGroup}
                 region={view.region}
                 onRegion={pickRegion}
-                onOpen={go}
+                onOpen={openNode}
                 summary={config.show_summary}
                 globe={config.show_globe}
                 cost={config.show_price && config.show_cost && sorted.some((n) => n.price > 0)}
@@ -749,7 +764,7 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
         <main key={lang} ref={listRef} id="nodes" tabIndex={-1} className="mx-auto w-full max-w-[1320px] flex-1 scroll-mt-4 space-y-5 px-4 pb-10 outline-none sm:px-6">
           {authRequired ? (
             <Suspense fallback={<div className="min-h-[60vh]" />}>
-              <LazyPrivateAuthGate apiBase={getApiBases()[0]} />
+              <LazyPrivateAuthGate apiBase={getApiBases()[0]} detail={detailAuthRequired || open !== null} />
             </Suspense>
           ) : turnstileRequired ? (
             <Suspense fallback={<div className="min-h-[60vh]" />}>
@@ -808,7 +823,7 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
                   counts={view.counts}
                   filters={filters}
                   onFilters={setFilters}
-                  onOpen={go}
+                  onOpen={openNode}
                   toolbar={config.show_toolbar}
                   showGroups={config.show_groups}
                   price={config.show_price}
@@ -831,20 +846,13 @@ export default function App({ initial, DetailComponent }: { initial?: PortInitia
           <p>
             <a
               className="hover:text-foreground"
-              href="https://github.com/huilang-me/CF-Server-Monitor/"
+              href="https://github.com/4fuu/cfsm-next"
               target="_blank"
               rel="noreferrer"
-              title={primaryConfig?.version ? `Version ${primaryConfig.version}` : "CF Server Monitor"}
+              title={primaryConfig?.version ? `Version ${primaryConfig.version}` : "cfsm-next"}
             >
-              Powered by CF Server Monitor
+              Powered by cfsm-next
             </a>
-            <span className="mx-1.5 opacity-50">·</span>
-            <a className="hover:text-foreground" href="https://github.com/Sa3ura/cfsm-theme-glyphscape" target="_blank" rel="noreferrer">cfsm-theme-glyphscape</a>
-            {" "}
-            <span className="opacity-75">
-              ({t("基于")}{" "}
-              <a className="hover:text-foreground" href="https://github.com/Ethan2258/monitor-theme-Glyphscape" target="_blank" rel="noreferrer">Glyphscape</a>)
-            </span>
           </p>
         </footer>
       </div>
