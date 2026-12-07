@@ -147,6 +147,24 @@ describe('browser WebSocket recovery', () => {
     expect(FakeWebSocket.instances).toHaveLength(2)
   })
 
+  it('recovers on pageshow even when persisted is false', () => {
+    const { socket } = startManager()
+    socket.open()
+    window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: false }))
+    expect(socket.readyState).toBe(FakeWebSocket.CLOSED)
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: false }))
+    expect(FakeWebSocket.instances).toHaveLength(2)
+  })
+
+  it('uses the heartbeat as a watchdog when a restore event is missed', () => {
+    const { socket } = startManager()
+    socket.open()
+    window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }))
+    expect(socket.readyState).toBe(FakeWebSocket.CLOSED)
+    vi.advanceTimersByTime(15_000)
+    expect(FakeWebSocket.instances).toHaveLength(2)
+  })
+
   it('recovers from Chrome freeze and resume', () => {
     const { socket } = startManager()
     socket.open()

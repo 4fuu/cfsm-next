@@ -227,7 +227,7 @@ export class CfsmWsManager {
   private recoveryListener: (() => void) | null = null
   private suspendListener: (() => void) | null = null
   private resumeListener: (() => void) | null = null
-  private pageshowListener: ((event: PageTransitionEvent) => void) | null = null
+  private pageshowListener: (() => void) | null = null
 
   constructor(callbacks: WsManagerCallbacks) {
     this.callbacks = callbacks
@@ -389,7 +389,10 @@ export class CfsmWsManager {
     this.clearHeartbeat()
     this.lastFrameAt = Date.now()
     this.heartbeatTimer = window.setInterval(() => {
-      if (this.suspended) return
+      if (this.suspended) {
+        if (typeof document === 'undefined' || document.visibilityState !== 'hidden') this.resume()
+        return
+      }
       if (typeof document !== 'undefined' && document.visibilityState !== 'hidden' && Date.now() - this.lastFrameAt > STALE_MS) {
         this.closeAllSockets()
         this.recover()
@@ -445,14 +448,12 @@ export class CfsmWsManager {
     this.visibilityListener = () => {
       if (this.stopped || this.timedOutByUserLimit) return
       if (document.visibilityState === 'hidden') this.sendActivity(false)
-      else this.recover()
+      else this.resume()
     }
-    this.recoveryListener = () => this.recover()
+    this.recoveryListener = () => this.resume()
     this.suspendListener = () => this.suspend()
     this.resumeListener = () => this.resume()
-    this.pageshowListener = (event) => {
-      if (event.persisted) this.resume()
-    }
+    this.pageshowListener = () => this.resume()
     document.addEventListener('visibilitychange', this.visibilityListener)
     window.addEventListener('pagehide', this.suspendListener)
     window.addEventListener('pageshow', this.pageshowListener)

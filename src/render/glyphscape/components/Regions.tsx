@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState, useSyncExternalStore } from "react"
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
 
 import { Flag } from "@/components/Flag"
 import type { Marker } from "@/components/Globe"
@@ -9,7 +9,6 @@ import { cn } from "@/lib/utils"
 import { t } from "@/lib/i18n"
 
 /** The globe and its land load after the first paint; the square holds its place. */
-const Globe = lazy(() => import("@/components/Globe").then((module) => ({ default: module.Globe })))
 const GLOBE_BOX = "mx-auto aspect-square w-full max-w-[9.5rem] sm:max-w-[17rem] lg:max-w-[19rem]"
 
 /** How many countries are listed before the rest fold behind a count. */
@@ -40,9 +39,7 @@ export function Regions({ nodes, selected, onPick }: {
   onPick: (code: string | null) => void
 }) {
   const [all, setAll] = useState(false)
-  const [globeReady, setGlobeReady] = useState(false)
   const phone = useNarrow()
-  useEffect(() => setGlobeReady(true), [])
 
   const regions = useMemo(() => {
     const by = new Map<string, { code: string; count: number; online: number }>()
@@ -68,6 +65,14 @@ export function Regions({ nodes, selected, onPick }: {
     [regions],
   )
 
+  useEffect(() => {
+    let cancelled = false
+    void import('../../globe-island.tsx').then(({ mountGlobeIsland }) => {
+      if (!cancelled) void mountGlobeIsland(markers, selected)
+    })
+    return () => { cancelled = true }
+  }, [markers, selected])
+
   // One more than the limit is listed whole: a chip saying "+1" would take the
   // room of the country it stands for.
   // A phone lists every country in one row that scrolls sideways, so nothing
@@ -79,13 +84,7 @@ export function Regions({ nodes, selected, onPick }: {
 
   return (
     <div data-pond-avoid="" data-sky-ignore="" className="flex min-w-0 flex-col items-center gap-3 sm:gap-4 lg:w-[28.5rem]">
-      {globeReady ? (
-        <Suspense fallback={<div className={GLOBE_BOX} aria-hidden />}>
-          <Globe markers={markers} selected={selected} onPick={onPick} />
-        </Suspense>
-      ) : (
-        <div id="globe-root" data-markers={JSON.stringify(markers)} className={GLOBE_BOX} aria-hidden />
-      )}
+      <div id="globe-root" data-markers={JSON.stringify(markers)} className={GLOBE_BOX} aria-hidden />
       {regions.length > 0 && (
         // Below sm, one row that scrolls sideways (bleeding to the screen's
         // edges, so a chip cut off there says there are more), rather than

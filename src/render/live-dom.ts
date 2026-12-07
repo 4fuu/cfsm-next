@@ -261,12 +261,10 @@ export function startLiveUpdates(initial: HydrationState): LiveController {
   }
   const onVisibility = () => {
     if (document.visibilityState === 'hidden') sendActivity(false)
-    else recover()
+    else resume()
   }
-  const onRecovery = () => recover()
-  const onPageshow = (event: PageTransitionEvent) => {
-    if (event.persisted) resume()
-  }
+  const onRecovery = () => resume()
+  const onPageshow = () => resume()
   document.addEventListener('visibilitychange', onVisibility)
   window.addEventListener('pagehide', suspend)
   window.addEventListener('pageshow', onPageshow)
@@ -276,7 +274,10 @@ export function startLiveUpdates(initial: HydrationState): LiveController {
   lifecycleDocument.addEventListener('freeze', suspend)
   lifecycleDocument.addEventListener('resume', resume)
   heartbeatTimer = setInterval(() => {
-    if (suspended) return
+    if (suspended) {
+      if (document.visibilityState !== 'hidden') resume()
+      return
+    }
     if (document.visibilityState !== 'hidden' && Date.now() - lastFrameAt > 12_000) {
       socket?.close()
       connect()

@@ -444,6 +444,41 @@ test('browser activity changes the agent watch tier and agent ping gets a pong',
   assert.deepEqual(JSON.parse(sent.at(-1)!), { type: 'pong', ts: 123 });
 });
 
+test('multiple browser connections keep the highest watch tier until the last viewer leaves', async () => {
+  const Hub = await loadHub();
+  const db = new D1Adapter();
+  const env = { DB: db as unknown as D1Database, API_SECRET: 'reload-secret' };
+  const storage = new ObjectStorage();
+  const browser = (active: boolean) => ({
+    serializeAttachment: () => {},
+    deserializeAttachment: () => ({ kind: 'browser', scope: 'ids', ids: ['reported'], active }),
+    send: () => {},
+    close: () => {},
+  } as unknown as WebSocket);
+  const visible = browser(true);
+  const hidden = browser(false);
+  const sent: string[] = [];
+  const agent = {
+    serializeAttachment: () => {},
+    deserializeAttachment: () => ({ kind: 'agent', authenticated: true, serverId: 'reported', watched: true, watchTier: 'active' }),
+    send: (data: string) => sent.push(data),
+    close: () => {},
+  } as unknown as WebSocket;
+  const sockets = [visible, hidden, agent];
+  const hub = new Hub({ storage, getWebSockets: () => sockets }, env);
+  const close = (hub as unknown as { webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> }).webSocketClose.bind(hub);
+  await close(visible, 1000, 'navigate');
+  sockets.splice(0, 1);
+  let watch = sent.map((frame) => JSON.parse(frame) as Record<string, unknown>).find((frame) => frame.type === 'watch');
+  assert.equal(watch?.tier, 'hidden');
+  assert.equal(watch?.active, true);
+  sent.length = 0;
+  await close(hidden, 1000, 'navigate');
+  watch = sent.map((frame) => JSON.parse(frame) as Record<string, unknown>).find((frame) => frame.type === 'watch');
+  assert.equal(watch?.tier, 'none');
+  assert.equal(watch?.active, false);
+});
+
 test('fast report hints follow the browser subscription for that server', async () => {
   const Hub = await loadHub();
   const db = new D1Adapter();

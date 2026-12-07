@@ -137,7 +137,7 @@ describe('live DOM updates', () => {
     window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }))
     expect(first.readyState).toBe(FakeWebSocket.CLOSED)
     expect(FakeWebSocket.instances).toHaveLength(1)
-    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: false }))
     expect(FakeWebSocket.instances).toHaveLength(2)
     controller.close()
   })
@@ -152,6 +152,20 @@ describe('live DOM updates', () => {
     expect(first.readyState).toBe(FakeWebSocket.CLOSED)
     expect(document.querySelector('[data-live="status-word"]')?.textContent).toBe('在线')
     document.dispatchEvent(new Event('resume'))
+    expect(FakeWebSocket.instances).toHaveLength(2)
+    controller.close()
+  })
+
+  it('uses the heartbeat as a watchdog when a restore event is missed', () => {
+    vi.useFakeTimers()
+    const now = Date.now()
+    const server = { ...FIXTURE_SERVERS[0]!, id: 'node', last_seen_ts: now, is_online: true }
+    const controller = startLiveUpdates({ config: FIXTURE_SITE_CONFIG, servers: [server], route: { id: null, tab: 'resources' }, now, lang: 'zh' })
+    const first = FakeWebSocket.instances[0]!
+    first.open()
+    window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }))
+    expect(first.readyState).toBe(FakeWebSocket.CLOSED)
+    vi.advanceTimersByTime(5000)
     expect(FakeWebSocket.instances).toHaveLength(2)
     controller.close()
   })

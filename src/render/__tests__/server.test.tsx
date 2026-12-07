@@ -100,6 +100,7 @@ describe('server-rendered status page', () => {
   it('preloads the existing subset face and prevents fallback metric collapse', async () => {
     const html = await renderStatusPage({ config, servers: [], now: Date.now(), lang: 'zh', route: { id: null, tab: 'resources' }, css: '' })
     expect(html).toContain('href="/fonts/geist-mono-subset.woff2" as="font"')
+    expect(html).toContain('rel="modulepreload" href="/assets/app.js"')
   })
 
   it('resolves the first-paint theme from the site default and exposes globe mount data', async () => {

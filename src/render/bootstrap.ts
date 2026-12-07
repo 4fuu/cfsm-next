@@ -39,14 +39,8 @@ export async function bootstrapStatus(detail = false): Promise<void> {
   window.__CFSM_LIVE__ = live
   document.documentElement.dataset.cfsmHydrated = 'true'
 
-  const mountGlobe = () => {
-    if (detail) return
-    void import('./globe-island.tsx').then(({ mountGlobeIsland }) => mountGlobeIsland()).catch(() => {})
-  }
-  requestAnimationFrame(() => setTimeout(mountGlobe, 250))
-
-  const scheduleFullLoad = () => setTimeout(() => void loadFullApp(detail).catch(() => {}), 6000)
-  if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(scheduleFullLoad, { timeout: 8000 })
+  const scheduleFullLoad = () => setTimeout(() => void loadFullApp(detail).catch(() => {}), 0)
+  if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(scheduleFullLoad, { timeout: 1000 })
   else scheduleFullLoad()
 
   let replay: { x: number; y: number } | null = null
