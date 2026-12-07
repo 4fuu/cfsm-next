@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { constantTimeEqual, hashPassword, md5Hex, verifyPassword } from '../src/crypto.ts';
 import { buildAgentConfig, normalizeMetrics, parseReport, toWireSamples, updateResponse } from '../src/ingest.ts';
-import { authorizeDataRequest, generateToken, verifyToken } from '../src/auth.ts';
+import { authorizeDataRequest, generateToken, hubViewerRequest, verifyToken } from '../src/auth.ts';
 import { runNotificationChecks, sendNotification } from '../src/notify.ts';
 import { normalizedPageUrl } from '../src/cache.ts';
 import { DEFAULT_SETTINGS, normalizeSettings } from '../src/settings.ts';
@@ -49,6 +49,14 @@ test('detail access can require authentication while the dashboard stays public'
   assert.equal(publicAccess.response, undefined);
   const detailAccess = await authorizeDataRequest(request, env, settings, { requireAuthorized: true });
   assert.equal(detailAccess.response?.status, 401);
+});
+
+test('the Hub trusts only the viewer mark the Worker sets on a browser socket request', () => {
+  const upgrade = { headers: { upgrade: 'websocket', 'x-cfsm-authorized': '1' } };
+  const spoofed = hubViewerRequest(new Request('https://example.test/api/ws', upgrade), false);
+  assert.equal(spoofed.headers.get('x-cfsm-authorized'), null);
+  assert.equal(spoofed.headers.get('upgrade'), 'websocket');
+  assert.equal(hubViewerRequest(new Request('https://example.test/api/ws', { headers: { upgrade: 'websocket' } }), true).headers.get('x-cfsm-authorized'), '1');
 });
 
 test('MD5 matches the standard known vector', async () => {

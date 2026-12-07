@@ -1,5 +1,5 @@
 import { Hub } from './hub.ts';
-import { AUTH_COOKIE_NAME, authorizeDataRequest, checkAuth } from './auth.ts';
+import { AUTH_COOKIE_NAME, authorizeDataRequest, checkAuth, hubViewerRequest } from './auth.ts';
 import { handleAdminAPI, handleThemeOptions } from './admin.ts';
 import { getServer, loadHistory } from './history.ts';
 import { runNotificationChecks } from './notify.ts';
@@ -282,7 +282,7 @@ export default {
       const access = await authorizeDataRequest(request, env, settings, { bypassTurnstile: true, requireAuthorized: Boolean(subscribe && subscribe !== 'all') });
       if (access.response) return access.response;
       const id = env.HUB.idFromName('global');
-      return env.HUB.get(id).fetch(request);
+      return env.HUB.get(id).fetch(hubViewerRequest(request, access.authorized));
     }
 
     if (url.pathname === '/admin') {

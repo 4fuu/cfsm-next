@@ -1,5 +1,6 @@
 import { constantTimeEqual, verifyPassword } from './crypto.ts';
 import type { SettingsValues } from './ingest.ts';
+import { HUB_VIEWER_HEADER } from './shared/types.ts';
 
 export const AUTH_COOKIE_NAME = 'cfsm_auth';
 export const AUTH_MAX_AGE = 604_800;
@@ -176,4 +177,12 @@ export async function authorizeDataRequest(request: Request, env: AuthEnv, setti
 
 export function unauthorizedResponse(): Response {
   return Response.json({ error: 'Unauthorized', code: 401 }, { status: 401 });
+}
+
+/** The browser socket request as the Hub receives it: marked with what the Worker verified, never with what the client claims. */
+export function hubViewerRequest(request: Request, authorized: boolean): Request {
+  const forwarded = new Request(request);
+  forwarded.headers.delete(HUB_VIEWER_HEADER);
+  if (authorized) forwarded.headers.set(HUB_VIEWER_HEADER, '1');
+  return forwarded;
 }

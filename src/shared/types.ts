@@ -6,6 +6,9 @@ export type ProbeKey = 'ct' | 'cu' | 'cm' | 'bd' | 'node_1' | 'node_2' | 'node_3
 
 export const PROBE_KEYS: readonly ProbeKey[] = ['ct', 'cu', 'cm', 'bd', 'node_1', 'node_2', 'node_3', 'node_4'];
 
+/** Marks the browser socket request the Worker forwards to the Hub as belonging to an authenticated viewer. */
+export const HUB_VIEWER_HEADER = 'x-cfsm-authorized';
+
 /** A latency value: ms, `null` when the round timed out, `false` when the probe is not configured. */
 export type ProbeValue = number | null | false;
 

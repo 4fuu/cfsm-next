@@ -717,3 +717,81 @@ test('a server deleted in the admin console is no longer written by the Hub', as
   const written = db.db.prepare('SELECT DISTINCT server_id FROM checkpoints').all() as Array<{ server_id: string }>;
   assert.deepEqual(written.map((row) => row.server_id), ['kept']);
 });
+
+type Frame = Record<string, unknown>;
+
+function socketOf(kind: 'browser' | 'agent', initial: Record<string, unknown>) {
+  let attachment: Record<string, unknown> = { kind, ...initial };
+  const frames: string[] = [];
+  const ws = {
+    serializeAttachment: (next: unknown) => { attachment = next as Record<string, unknown>; },
+    deserializeAttachment: () => attachment,
+    send: (data: string) => { frames.push(data); },
+    close: () => {},
+  } as unknown as WebSocket;
+  return { ws, frames, parsed: () => frames.map((frame) => JSON.parse(frame) as Frame) };
+}
+
+test('hidden servers reach only the browser sockets the Worker marked as authenticated', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const Hub = await loadHub();
+  const db = new D1Adapter();
+  const env = { DB: db as unknown as D1Database, API_SECRET: 'reload-secret' };
+  const storage = new ObjectStorage();
+  db.db.prepare("INSERT INTO servers (id, name) VALUES ('shown', 'Shown')").run();
+  db.db.prepare("INSERT INTO servers (id, name, is_hidden) VALUES ('hidden', 'Hidden', '1')").run();
+  const anonymous = socketOf('browser', { scope: 'all', active: true });
+  const admin = socketOf('browser', { scope: 'all', active: true, authorized: true });
+  const hiddenAgent = socketOf('agent', { authenticated: true, serverId: 'hidden', watched: false, watchTier: 'none' });
+  const shownAgent = socketOf('agent', { authenticated: true, serverId: 'shown', watched: false, watchTier: 'none' });
+  const sockets = [anonymous.ws, hiddenAgent.ws, shownAgent.ws];
+  const hub = new Hub({ storage, getWebSockets: () => sockets }, env);
+  await hub.fetch(new Request('https://hub/state'));
+  const snapshotIds = (socket: ReturnType<typeof socketOf>) =>
+    (socket.parsed().find((frame) => frame.type === 'snapshot')?.servers as Array<{ id: string }>).map((server) => server.id);
+  const frameTypes = (socket: ReturnType<typeof socketOf>) => socket.parsed().map((frame) => frame.type);
+
+  await hub.webSocketMessage(anonymous.ws, JSON.stringify({ type: 'subscribe', scope: 'all' }));
+  assert.deepEqual(snapshotIds(anonymous), ['shown']);
+  assert.deepEqual(frameTypes(shownAgent), ['watch', 'report_now']);
+  assert.deepEqual(frameTypes(hiddenAgent), [], 'a hidden server must not be woken or watched for an anonymous viewer');
+
+  sockets.push(admin.ws);
+  await hub.webSocketMessage(admin.ws, JSON.stringify({ type: 'subscribe', scope: 'all' }));
+  assert.deepEqual(snapshotIds(admin), ['hidden', 'shown']);
+  assert.deepEqual(frameTypes(hiddenAgent), ['watch', 'report_now']);
+
+  anonymous.frames.length = 0;
+  hiddenAgent.frames.length = 0;
+  await hub.webSocketMessage(anonymous.ws, JSON.stringify({ type: 'subscribe', ids: ['shown', 'hidden'] }));
+  const narrowed = anonymous.parsed();
+  assert.equal(narrowed.find((frame) => frame.type === 'subscribed')?.count, 1);
+  assert.deepEqual((narrowed.find((frame) => frame.type === 'subscribed')?.ids as string[]), ['shown']);
+  assert.deepEqual(snapshotIds(anonymous), ['shown']);
+  assert.deepEqual(frameTypes(hiddenAgent), [], 'an authenticated viewer keeps the hidden server watched');
+
+  anonymous.frames.length = 0;
+  admin.frames.length = 0;
+  for (const id of ['shown', 'hidden']) {
+    const report = await hub.fetch(new Request('https://hub/update', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id, secret: 'reload-secret', samples: [{ ts: Date.now(), metrics: { cpu: 10 } }] }),
+    }));
+    assert.equal(report.status, 200);
+  }
+  t.mock.timers.tick(220);
+  const updated = (socket: ReturnType<typeof socketOf>) =>
+    ((socket.parsed().find((frame) => frame.type === 'batchUpdate')?.updates as Array<{ serverId: string }>) ?? []).map((update) => update.serverId).sort();
+  assert.deepEqual(updated(anonymous), ['shown']);
+  assert.deepEqual(updated(admin), ['hidden', 'shown']);
+
+  anonymous.frames.length = 0;
+  admin.frames.length = 0;
+  t.mock.timers.tick(361_000);
+  await hub.alarm();
+  const presence = (socket: ReturnType<typeof socketOf>) =>
+    socket.parsed().filter((frame) => frame.type === 'presence').flatMap((frame) => (frame.servers as Array<{ id: string }>).map((server) => server.id));
+  assert.deepEqual(presence(anonymous), ['shown']);
+  assert.deepEqual(presence(admin), ['hidden', 'shown']);
+});

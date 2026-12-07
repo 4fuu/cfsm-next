@@ -8,7 +8,7 @@ import { createHistoryWriter, ensureHistorySchema } from './storage/api.ts';
 import type { HistoryWriter } from './storage/api.ts';
 import { withD1Counters } from './counters.ts';
 import type { D1Counters } from './counters.ts';
-import { PROBE_KEYS } from './shared/types.ts';
+import { HUB_VIEWER_HEADER, PROBE_KEYS } from './shared/types.ts';
 import type { ClientFrame, HubFrame, LatestReportUpdate, LatencyPoint, LiveMetrics, LiveServer, ProbeKey } from './shared/types.ts';
 import type { Env } from './index.ts';
 
@@ -43,6 +43,8 @@ interface BrowserAttachment {
   scope: string;
   ids?: string[];
   active: boolean;
+  /** Set by the Worker before the upgrade; only such a viewer may see a hidden server. */
+  authorized?: boolean;
 }
 
 type Attachment = AgentAttachment | BrowserAttachment;
@@ -288,16 +290,26 @@ export class Hub extends DurableObject<Env> {
     return updates;
   }
 
-  private liveServers(ids?: string[]): LiveServer[] {
+  private liveServers(ids?: string[], viewer?: BrowserAttachment): LiveServer[] {
     const allowed = ids ? new Set(ids) : null;
     return Array.from(this.states.values())
-      .filter(state => !allowed || allowed.has(state.server.id))
+      .filter(state => (!allowed || allowed.has(state.server.id)) && (!viewer || this.serverVisibleTo(viewer, state.server.id)))
       .sort((left, right) => left.server.sort_order - right.server.sort_order || left.server.id.localeCompare(right.server.id))
       .map(state => this.liveServer(state));
   }
 
   private send(ws: WebSocket, frame: HubFrame | Record<string, unknown>): void {
     try { ws.send(JSON.stringify(frame)); } catch { /* socket closed */ }
+  }
+
+  private serverVisibleTo(attachment: BrowserAttachment, serverId: string): boolean {
+    const state = this.states.get(serverId);
+    return state !== undefined && (attachment.authorized === true || state.server.is_hidden !== '1');
+  }
+
+  /** What a viewer watches: its subscription, or every server, without the hidden ones it may not see. */
+  private subscriptionFor(attachment: BrowserAttachment, ids?: string[]): string[] {
+    return (ids ?? [...this.states.keys()]).filter(id => this.serverVisibleTo(attachment, id));
   }
 
   private broadcastChanged(ids: string[], updates?: Array<{ serverId: string; samples: Array<{ ts: number; data: Record<string, unknown> }> }>): void {
@@ -318,13 +330,12 @@ export class Hub extends DurableObject<Env> {
       return;
     }
     this.flushPendingUpdates();
-    const changed = new Set(ids);
     for (const ws of this.ctx.getWebSockets()) {
       const attachment = ws.deserializeAttachment() as Attachment | null;
       if (!attachment || attachment.kind !== 'browser') continue;
-      const selected = attachment.ids ? attachment.ids.filter(id => changed.has(id)) : ids;
+      const selected = ids.filter(id => (!attachment.ids || attachment.ids.includes(id)) && this.serverVisibleTo(attachment, id));
       if (selected.length === 0) continue;
-      this.send(ws, { type: 'tick', ts: Date.now(), servers: this.liveServers(selected) });
+      this.send(ws, { type: 'tick', ts: Date.now(), servers: this.liveServers(selected, attachment) });
     }
   }
 
@@ -337,7 +348,7 @@ export class Hub extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       const attachment = ws.deserializeAttachment() as Attachment | null;
       if (!attachment || attachment.kind !== 'browser') continue;
-      const selected = attachment.ids ? updates.filter(update => attachment.ids!.includes(update.serverId)) : updates;
+      const selected = updates.filter(update => (!attachment.ids || attachment.ids.includes(update.serverId)) && this.serverVisibleTo(attachment, update.serverId));
       if (selected.length > 0) this.send(ws, { type: 'batchUpdate', ts: Date.now(), updates: selected });
     }
   }
@@ -349,7 +360,7 @@ export class Hub extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       const attachment = ws.deserializeAttachment() as Attachment | null;
       if (!attachment || attachment.kind !== 'browser') continue;
-      if (attachment.ids && !attachment.ids.includes(serverId)) continue;
+      if (!this.serverVisibleTo(attachment, serverId)) continue;
       this.send(ws, frame);
     }
   }
@@ -360,7 +371,7 @@ export class Hub extends DurableObject<Env> {
       if (ws === exclude) continue;
       const attachment = ws.deserializeAttachment() as Attachment | null;
       if (!attachment || attachment.kind !== 'browser') continue;
-      if (attachment.ids && !attachment.ids.includes(serverId)) continue;
+      if (!this.serverVisibleTo(attachment, serverId)) continue;
       if (attachment.active !== false) return 'active';
       hidden = true;
     }
@@ -632,7 +643,10 @@ export class Hub extends DurableObject<Env> {
       const client = pair[0];
       const server = pair[1];
       this.ctx.acceptWebSocket(server);
-      server.serializeAttachment({ kind: 'browser', scope: 'all', active: true } satisfies BrowserAttachment);
+      server.serializeAttachment({
+        kind: 'browser', scope: 'all', active: true,
+        authorized: request.headers.get(HUB_VIEWER_HEADER) === '1',
+      } satisfies BrowserAttachment);
       this.send(server, { type: 'hello', ts: Date.now(), protocol: 'hub' });
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -724,19 +738,20 @@ export class Hub extends DurableObject<Env> {
       if (attachment.active === active) return;
       ws.serializeAttachment({ ...attachment, active });
       this.notifyAgentWatch();
-      if (active) this.requestImmediateReport(attachment.ids);
+      if (active) this.requestImmediateReport(this.subscriptionFor(attachment));
       return;
     }
     if (frame.type === 'subscribe') {
-      const ids = 'ids' in frame && Array.isArray(frame.ids) ? frame.ids.filter((id): id is string => typeof id === 'string').slice(0, 500) : undefined;
-      const scope = ids ? 'ids' : 'all';
-      const next: BrowserAttachment = { ...attachment, scope, ...(ids ? { ids } : {}) };
+      const requested = 'ids' in frame && Array.isArray(frame.ids) ? frame.ids.filter((id): id is string => typeof id === 'string').slice(0, 500) : undefined;
+      const ids = this.subscriptionFor(attachment, requested);
+      const scope = requested ? 'ids' : 'all';
+      const next: BrowserAttachment = { ...attachment, scope, ...(requested ? { ids } : {}) };
       ws.serializeAttachment(next);
-      const servers = this.liveServers(ids);
-      this.send(ws, { type: 'subscribed', scope, ...(ids ? { ids } : {}), count: servers.length });
+      const servers = this.liveServers(requested ? ids : undefined, attachment);
+      this.send(ws, { type: 'subscribed', scope, ...(requested ? { ids } : {}), count: servers.length });
       this.send(ws, { type: 'snapshot', ts: Date.now(), servers });
       this.notifyAgentWatch();
-      if (next.active) this.requestImmediateReport(next.ids);
+      if (next.active) this.requestImmediateReport(ids);
     }
   }
 
