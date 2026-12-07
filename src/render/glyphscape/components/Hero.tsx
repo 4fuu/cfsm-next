@@ -41,15 +41,15 @@ function useRoll(target: number, ms = 550): number {
   return still ? target : shown
 }
 
-function RollingFigure({ value, format, className }: { value: number; format: (n: number) => string; className?: string }) {
-  return <Figure text={format(useRoll(value))} className={className} />
+function RollingFigure({ value, format, className, liveKey }: { value: number; format: (n: number) => string; className?: string; liveKey?: string }) {
+  return <Figure text={format(useRoll(value))} className={className} liveKey={liveKey} />
 }
 
-function Figure({ text, className }: { text: string; className?: string }) {
+function Figure({ text, className, liveKey }: { text: string; className?: string; liveKey?: string }) {
   const at = text.lastIndexOf(" ")
   return (
     <span className={cn("tnum whitespace-nowrap", className)}>
-      {at < 0 ? text : text.slice(0, at)}
+      <span data-live={liveKey}>{at < 0 ? text : text.slice(0, at)}</span>
       {at >= 0 && <span className="ml-1 text-[0.5em] font-normal text-muted-foreground">{text.slice(at + 1)}</span>}
     </span>
   )
@@ -232,7 +232,7 @@ function Overview({ nodes, cost, rates, primary, peak, onOpen }: {
         <span className="inline-flex h-7 items-center gap-2 rounded-full border bg-card/80 px-3 shadow-xs">
           <span className={cn("size-2 rounded-full", offline.length ? "bg-hot" : "bg-online")} />
           <span>
-            <span className="tnum text-foreground">{online.length}</span>
+            <span data-live="hero-online" className="tnum text-foreground">{online.length}</span>
             <span className="tnum"> / {nodes.length}</span> {t("台在线")}
             {offline.length > 0 && <span className="text-hot"> · {t("{n} 台离线", { n: offline.length })}</span>}
           </span>
@@ -285,7 +285,7 @@ function Overview({ nodes, cost, rates, primary, peak, onOpen }: {
               <Icon className={cn("size-3.5", tone)} />
               {t(label)}
             </div>
-            <RollingFigure value={value} format={rate} className="mt-1.5 block text-3xl/none font-medium tracking-tight sm:text-5xl/none" />
+            <RollingFigure value={value} format={rate} liveKey={label === tk("实时下行") ? "hero-rx" : "hero-tx"} className="mt-1.5 block text-3xl/none font-medium tracking-tight sm:text-5xl/none" />
           </div>
         ))}
       </div>

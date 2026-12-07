@@ -42,10 +42,7 @@ export function Regions({ nodes, selected, onPick }: {
   const [all, setAll] = useState(false)
   const [globeReady, setGlobeReady] = useState(false)
   const phone = useNarrow()
-  useEffect(() => {
-    const timer = setTimeout(() => setGlobeReady(true), 1500)
-    return () => clearTimeout(timer)
-  }, [])
+  useEffect(() => setGlobeReady(true), [])
 
   const regions = useMemo(() => {
     const by = new Map<string, { code: string; count: number; online: number }>()
@@ -87,7 +84,7 @@ export function Regions({ nodes, selected, onPick }: {
           <Globe markers={markers} selected={selected} onPick={onPick} />
         </Suspense>
       ) : (
-        <div className={GLOBE_BOX} aria-hidden />
+        <div id="globe-root" data-markers={JSON.stringify(markers)} className={GLOBE_BOX} aria-hidden />
       )}
       {regions.length > 0 && (
         // Below sm, one row that scrolls sideways (bleeding to the screen's

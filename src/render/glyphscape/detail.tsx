@@ -1,4 +1,3 @@
-import { hydrateStatus } from '../hydrate.tsx'
-import { NodeDetail } from './components/NodeDetail.tsx'
+import { bootstrapStatus } from '../bootstrap.ts'
 
-await hydrateStatus(NodeDetail)
+await bootstrapStatus(true)

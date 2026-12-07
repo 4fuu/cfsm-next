@@ -19,7 +19,11 @@ binding = "ASSETS"
 [[d1_databases]]
 binding = "DB"
 database_name = "cfsm-next-db"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "0807c5b1-c413-4b04-bbe9-8086071591f0"
+
+[[r2_buckets]]
+binding = "HISTORY_BUCKET"
+bucket_name = "cfsm-next-history"
 
 [[durable_objects.bindings]]
 name = "HUB"
@@ -30,7 +34,7 @@ tag = "v1"
 new_sqlite_classes = ["Hub"]
 
 [triggers]
-crons = ["* * * * *"]
+crons = ["*/5 * * * *"]
 
 [observability]
 enabled = true

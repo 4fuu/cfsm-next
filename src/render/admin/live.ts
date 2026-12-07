@@ -42,6 +42,35 @@ export function useLiveServers(enabled: boolean, initial: LiveServer[]): LiveSer
             for (const server of frame.servers) next.set(server.id, server)
             return [...next.values()]
           })
+        } else if (frame.type === 'batchUpdate') {
+          setServers(current => {
+            const next = new Map(current.map(server => [server.id, server]))
+            for (const update of frame.updates) {
+              const previous = next.get(update.serverId)
+              if (!previous) continue
+              let merged = previous
+              for (const sample of update.samples) {
+                merged = {
+                  ...merged,
+                  ...sample.data as Partial<LiveServer>,
+                  last_updated: Number(sample.data.last_updated ?? sample.ts),
+                  last_seen_ts: Number(sample.data.last_seen_ts ?? merged.last_seen_ts),
+                  is_online: Boolean(sample.data.is_online ?? merged.is_online),
+                }
+              }
+              next.set(update.serverId, merged)
+            }
+            return [...next.values()]
+          })
+        } else if (frame.type === 'presence') {
+          setServers(current => {
+            const next = new Map(current.map(server => [server.id, server]))
+            for (const update of frame.servers) {
+              const previous = next.get(update.id)
+              if (previous) next.set(update.id, { ...previous, is_online: update.online, last_seen_ts: update.lastSeenTs })
+            }
+            return [...next.values()]
+          })
         }
       })
       socket.addEventListener('error', () => socket?.close())

@@ -188,13 +188,32 @@ func TestWebSocketFirstFrameAuthAndConfigAck(t *testing.T) {
 			if frameNumber == 1 {
 				encoded, _ := json.Marshal(map[string]any{
 					"type": "ack", "ts": 1, "body": body,
-					"headers": map[string]string{"X-Agent-Config-Md5": md5Value},
+					"config_md5":           md5Value,
+					"nextWssReportAfterMs": 60000,
+					"nextD1WriteAfterMs":   60000,
+					"payload": map[string]any{
+						"wss_report_interval": 2,
+						"collect_interval":    2,
+						"config_md5":          md5Value,
+					},
 				})
 				ack = string(encoded)
+			}
+			if frameNumber == 1 {
+				if err := writeServerFrame(buffered, []byte(`{"type":"config","body":"unsolicited=1"}`)); err != nil {
+					errors <- err
+					return
+				}
 			}
 			if err := writeServerFrame(buffered, []byte(ack)); err != nil {
 				errors <- err
 				return
+			}
+			if frameNumber == 1 {
+				if err := writeServerFrame(buffered, []byte(`{"type":"watch","active":true,"serverId":"server-1"}`)); err != nil {
+					errors <- err
+					return
+				}
 			}
 			if err := buffered.Flush(); err != nil {
 				errors <- err
@@ -205,6 +224,8 @@ func TestWebSocketFirstFrameAuthAndConfigAck(t *testing.T) {
 	defer server.Close()
 	client := &report.WSClient{}
 	defer client.Close()
+	wake := make(chan struct{}, 1)
+	client.SetWakeHandler(func() { wake <- struct{}{} })
 	first, err := client.Send(context.Background(), server.URL, []byte(`{"id":"server-1","secret":"test-secret","metrics":{}}`), testMeta("none"))
 	if err != nil {
 		t.Fatal(err)
@@ -212,8 +233,16 @@ func TestWebSocketFirstFrameAuthAndConfigAck(t *testing.T) {
 	if first.StatusCode != 200 || !first.ViaWS {
 		t.Fatalf("unexpected first result: %+v", first)
 	}
+	if string(first.Body) != body || first.NextWSReportAfter != 60*time.Second || first.NextD1WriteAfter != 60*time.Second {
+		t.Fatalf("unexpected config body or hints: body=%q next=%s d1=%s", first.Body, first.NextWSReportAfter, first.NextD1WriteAfter)
+	}
 	if _, err := config.ApplyRemote(config.Default(), first.Body, first.Header.Get("X-Agent-Config-Md5")); err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case <-wake:
+	case <-time.After(time.Second):
+		t.Fatal("watch frame did not wake the client")
 	}
 	second, err := client.Send(context.Background(), server.URL, []byte(`{"metrics":{}}`), testMeta(md5Value))
 	if err != nil {

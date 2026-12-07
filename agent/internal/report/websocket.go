@@ -29,67 +29,162 @@ const (
 )
 
 type WSClient struct {
-	conn *webSocketConn
-	sent bool
+	mu      sync.Mutex
+	conn    *webSocketConn
+	sent    bool
+	results chan Result
+	errs    chan error
+	done    chan struct{}
+	onWake  func()
+	onClose func()
+}
+
+func (w *WSClient) SetWakeHandler(handler func()) {
+	w.mu.Lock()
+	w.onWake = handler
+	w.mu.Unlock()
+}
+
+func (w *WSClient) SetCloseHandler(handler func()) {
+	w.mu.Lock()
+	w.onClose = handler
+	w.mu.Unlock()
 }
 
 func (w *WSClient) First() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	return w.conn == nil || !w.sent
 }
 
 func (w *WSClient) Close() {
-	if w.conn != nil {
-		_ = w.conn.Close()
-		w.conn = nil
+	w.mu.Lock()
+	conn := w.conn
+	if w.done != nil {
+		close(w.done)
 	}
+	w.conn = nil
 	w.sent = false
+	w.results = nil
+	w.errs = nil
+	w.done = nil
+	w.mu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
 }
 
 func (w *WSClient) Send(ctx context.Context, rawURL string, body []byte, meta Meta) (Result, error) {
+	w.mu.Lock()
 	if w.conn == nil {
 		conn, err := dialWebSocket(ctx, rawURL, meta)
 		if err != nil {
+			w.mu.Unlock()
 			return Result{}, err
 		}
 		w.conn = conn
 		w.sent = false
+		w.results = make(chan Result, 1)
+		w.errs = make(chan error, 1)
+		w.done = make(chan struct{})
+		go w.readLoop(conn, w.results, w.errs, w.done)
 	}
-	stop := context.AfterFunc(ctx, func() { _ = w.conn.Close() })
+	conn := w.conn
+	results := w.results
+	errs := w.errs
+	done := w.done
+	w.mu.Unlock()
+
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	if err := w.conn.WriteText(body, wsWriteTime); err != nil {
+	if err := conn.WriteText(body, wsWriteTime); err != nil {
 		w.Close()
 		return Result{}, err
 	}
+	w.mu.Lock()
 	w.sent = true
-	result, err := w.readResult(ctx)
-	if err != nil {
+	w.mu.Unlock()
+
+	deadline := time.NewTimer(wsResponseTime)
+	defer deadline.Stop()
+	select {
+	case result := <-results:
+		return result, nil
+	case err := <-errs:
+		if result, ok := bufferedResult(results); ok {
+			return result, nil
+		}
 		w.Close()
 		return Result{}, err
+	case <-done:
+		if result, ok := bufferedResult(results); ok {
+			return result, nil
+		}
+		return Result{}, errors.New("websocket closed")
+	case <-ctx.Done():
+		w.Close()
+		return Result{}, ctx.Err()
+	case <-deadline.C:
+		if result, ok := bufferedResult(results); ok {
+			return result, nil
+		}
+		w.Close()
+		return Result{}, errors.New("websocket response timeout")
 	}
-	return result, nil
 }
 
-func (w *WSClient) readResult(ctx context.Context) (Result, error) {
-	deadline := time.Now().Add(wsResponseTime)
-	if contextDeadline, ok := ctx.Deadline(); ok && contextDeadline.Before(deadline) {
-		deadline = contextDeadline
+func bufferedResult(results <-chan Result) (Result, bool) {
+	select {
+	case result := <-results:
+		return result, true
+	default:
+		return Result{}, false
 	}
-	if err := w.conn.SetReadDeadline(deadline); err != nil {
-		return Result{}, err
+}
+
+func (w *WSClient) notifyClose() {
+	w.mu.Lock()
+	handler := w.onClose
+	w.mu.Unlock()
+	if handler != nil {
+		handler()
 	}
+}
+
+func (w *WSClient) wake() {
+	w.mu.Lock()
+	handler := w.onWake
+	w.mu.Unlock()
+	if handler != nil {
+		handler()
+	}
+}
+
+func (w *WSClient) readLoop(conn *webSocketConn, results chan Result, errs chan error, done chan struct{}) {
 	for {
-		payload, err := w.conn.ReadMessage()
+		payload, err := conn.ReadMessage()
 		if err != nil {
+			w.notifyClose()
 			var closeErr *CloseError
 			if errors.As(err, &closeErr) {
 				switch closeErr.Code {
-				case 1008:
-					return Result{StatusCode: http.StatusForbidden, ViaWS: true}, nil
-				case 1013:
-					return Result{StatusCode: http.StatusConflict, ViaWS: true}, nil
+				case 1008, 1013:
+					status := http.StatusForbidden
+					if closeErr.Code == 1013 {
+						status = http.StatusConflict
+					}
+					select {
+					case results <- Result{StatusCode: status, ViaWS: true}:
+					case <-done:
+					}
+					return
 				}
 			}
-			return Result{}, err
+			select {
+			case errs <- err:
+			case <-done:
+			}
+			return
 		}
 		var frame serverFrame
 		if err := json.Unmarshal(payload, &frame); err != nil {
@@ -98,13 +193,21 @@ func (w *WSClient) readResult(ctx context.Context) (Result, error) {
 		switch frame.Type {
 		case "hello", "pong":
 			continue
+		case "watch":
+			w.wake()
+		case "config", "remote_config":
+			w.wake()
 		case "error":
 			code := frame.Code
 			if code == 0 {
 				code = http.StatusInternalServerError
 			}
-			return Result{StatusCode: code, Body: []byte(frame.Error), ViaWS: true}, nil
-		case "ack", "config", "remote_config":
+			select {
+			case results <- Result{StatusCode: code, Body: []byte(frame.Error), ViaWS: true}:
+			case <-done:
+				return
+			}
+		case "ack":
 			body, headers := frame.configBody()
 			status := http.StatusNoContent
 			if len(body) > 0 {
@@ -112,24 +215,58 @@ func (w *WSClient) readResult(ctx context.Context) (Result, error) {
 			} else if frame.Code >= 400 {
 				status = frame.Code
 			}
-			return Result{StatusCode: status, Body: body, Header: headers, ViaWS: true}, nil
+			result := Result{
+				StatusCode:        status,
+				Body:              body,
+				Header:            headers,
+				ViaWS:             true,
+				NextWSReportAfter: durationFromMillis(firstNonZero(frame.NextWSSReportAfterMS, frame.NextWSSReportAfterSnake)),
+				NextD1WriteAfter:  durationFromMillis(firstNonZero(frame.NextD1WriteAfterMS, frame.NextD1WriteAfterSnake)),
+			}
+			select {
+			case results <- result:
+			case <-done:
+				return
+			}
 		}
 	}
 }
 
+func firstNonZero(values ...int64) int64 {
+	for _, value := range values {
+		if value > 0 {
+			return value
+		}
+	}
+	return 0
+}
+
+func durationFromMillis(value int64) time.Duration {
+	if value <= 0 {
+		return 0
+	}
+	return time.Duration(value) * time.Millisecond
+}
+
 type serverFrame struct {
-	Type           string            `json:"type"`
-	Protocol       string            `json:"protocol"`
-	Code           int               `json:"code"`
-	Error          string            `json:"error"`
-	Body           string            `json:"body"`
-	ConfigBody     string            `json:"config_body"`
-	Config         json.RawMessage   `json:"config"`
-	Payload        json.RawMessage   `json:"payload"`
-	Headers        map[string]string `json:"headers"`
-	ConfigMD5      string            `json:"config_md5"`
-	ConfigMD5Camel string            `json:"configMd5"`
-	MD5            string            `json:"md5"`
+	Type                    string            `json:"type"`
+	Protocol                string            `json:"protocol"`
+	Code                    int               `json:"code"`
+	Error                   string            `json:"error"`
+	Body                    string            `json:"body"`
+	ConfigBody              string            `json:"config_body"`
+	Config                  json.RawMessage   `json:"config"`
+	Payload                 json.RawMessage   `json:"payload"`
+	Headers                 map[string]string `json:"headers"`
+	ConfigMD5               string            `json:"config_md5"`
+	ConfigMD5Camel          string            `json:"configMd5"`
+	MD5                     string            `json:"md5"`
+	NextWSSReportAfterMS    int64             `json:"nextWssReportAfterMs"`
+	NextWSSReportAfterSnake int64             `json:"next_wss_report_after_ms"`
+	NextD1WriteAfterMS      int64             `json:"nextD1WriteAfterMs"`
+	NextD1WriteAfterSnake   int64             `json:"next_d1_write_after_ms"`
+	Active                  bool              `json:"active"`
+	ServerID                string            `json:"serverId"`
 }
 
 func (f serverFrame) configBody() ([]byte, http.Header) {
@@ -142,12 +279,15 @@ func (f serverFrame) configBody() ([]byte, http.Header) {
 			md5Value = firstNonEmpty(md5Value, value)
 		}
 	}
-	if payloadBody, payloadMD5, payloadHeaders := payloadConfig(f.Payload); payloadBody != "" {
+	payloadBody, payloadMD5, payloadHeaders := payloadConfig(f.Payload)
+	if body == "" {
 		body = payloadBody
+		md5Value = firstNonEmpty(payloadMD5, md5Value)
+	} else {
 		md5Value = firstNonEmpty(md5Value, payloadMD5)
-		for key, value := range payloadHeaders {
-			headers.Set(key, value)
-		}
+	}
+	for key, value := range payloadHeaders {
+		headers.Set(key, value)
 	}
 	if md5Value != "" {
 		headers.Set("X-Agent-Config-Md5", md5Value)
@@ -271,6 +411,17 @@ func websocketURL(rawURL string, meta Meta) (string, error) {
 	return u.String(), nil
 }
 
+func websocketDialAddress(u *url.URL) string {
+	if u.Port() != "" {
+		return u.Host
+	}
+	port := "80"
+	if u.Scheme == "wss" {
+		port = "443"
+	}
+	return net.JoinHostPort(u.Hostname(), port)
+}
+
 func dialWebSocket(ctx context.Context, rawURL string, meta Meta) (*webSocketConn, error) {
 	wsURL, err := websocketURL(rawURL, meta)
 	if err != nil {
@@ -283,7 +434,7 @@ func dialWebSocket(ctx context.Context, rawURL string, meta Meta) (*webSocketCon
 	handshakeCtx, cancel := context.WithTimeout(ctx, wsHandshakeTime)
 	defer cancel()
 	dialer := net.Dialer{Timeout: wsHandshakeTime, KeepAlive: 30 * time.Second}
-	conn, err := dialer.DialContext(handshakeCtx, "tcp", u.Host)
+	conn, err := dialer.DialContext(handshakeCtx, "tcp", websocketDialAddress(u))
 	if err != nil {
 		return nil, err
 	}
@@ -359,6 +510,7 @@ func dialWebSocket(ctx context.Context, rawURL string, meta Meta) (*webSocketCon
 		conn.Close()
 		return nil, errors.New("invalid websocket hello")
 	}
+	_ = conn.SetReadDeadline(time.Time{})
 	return ws, nil
 }
 

@@ -10,6 +10,8 @@ export interface SampleChunkRow {
   chunk_ts: number;
   n: number;
   data: Uint8Array;
+  r2_key?: string | null;
+  bytes?: number;
 }
 
 export interface RollupChunkRow {
@@ -18,6 +20,8 @@ export interface RollupChunkRow {
   chunk_ts: number;
   n: number;
   data: Uint8Array;
+  r2_key?: string | null;
+  bytes?: number;
 }
 
 export interface CheckpointRow {
@@ -37,6 +41,8 @@ CREATE TABLE IF NOT EXISTS sample_chunks (
   chunk_ts INTEGER NOT NULL,
   n INTEGER NOT NULL,
   data BLOB NOT NULL,
+  r2_key TEXT,
+  bytes INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (server_id, chunk_ts)
 ) WITHOUT ROWID;
 
@@ -46,6 +52,8 @@ CREATE TABLE IF NOT EXISTS rollup_chunks (
   chunk_ts INTEGER NOT NULL,
   n INTEGER NOT NULL,
   data BLOB NOT NULL,
+  r2_key TEXT,
+  bytes INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (server_id, resolution, chunk_ts)
 ) WITHOUT ROWID;
 
@@ -63,6 +71,13 @@ export const HISTORY_SCHEMA_STATEMENTS = HISTORY_SCHEMA_SQL.split(';').map((sql)
 
 export async function createHistorySchema(db: D1Database): Promise<void> {
   for (const sql of HISTORY_SCHEMA_STATEMENTS) await db.prepare(sql).run();
+  for (const table of ['sample_chunks', 'rollup_chunks']) {
+    const columns = await db.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>();
+    const names = new Set(columns.results.map((column) => column.name));
+    if (!names.has('r2_key')) await db.prepare(`ALTER TABLE ${table} ADD COLUMN r2_key TEXT`).run();
+    if (!names.has('bytes')) await db.prepare(`ALTER TABLE ${table} ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0`).run();
+    await db.prepare(`UPDATE ${table} SET bytes = length(data) WHERE bytes = 0 AND length(data) > 0`).run();
+  }
 }
 
 function statements<T>(
@@ -90,8 +105,15 @@ function statements<T>(
 }
 
 const SAMPLE_CHUNK_COLUMNS = ['server_id', 'chunk_ts', 'n', 'data'] as const;
+const SAMPLE_CHUNK_R2_COLUMNS = [...SAMPLE_CHUNK_COLUMNS, 'r2_key'] as const;
+const SAMPLE_CHUNK_BYTES_COLUMNS = [...SAMPLE_CHUNK_COLUMNS, 'bytes'] as const;
+const SAMPLE_CHUNK_R2_BYTES_COLUMNS = [...SAMPLE_CHUNK_R2_COLUMNS, 'bytes'] as const;
 const ROLLUP_CHUNK_COLUMNS = ['server_id', 'resolution', 'chunk_ts', 'n', 'data'] as const;
+const ROLLUP_CHUNK_R2_COLUMNS = [...ROLLUP_CHUNK_COLUMNS, 'r2_key'] as const;
+const ROLLUP_CHUNK_BYTES_COLUMNS = [...ROLLUP_CHUNK_COLUMNS, 'bytes'] as const;
+const ROLLUP_CHUNK_R2_BYTES_COLUMNS = [...ROLLUP_CHUNK_R2_COLUMNS, 'bytes'] as const;
 const CHECKPOINT_COLUMNS = ['server_id', 'ts', 'data'] as const;
+const EMPTY_BLOB = new Uint8Array();
 function chunkConflict(columns: readonly string[]): string {
   const keys = !columns.includes('chunk_ts')
     ? ['server_id']
@@ -101,11 +123,31 @@ function chunkConflict(columns: readonly string[]): string {
 }
 
 export function sampleChunkStatements(rows: readonly SampleChunkRow[], mode: 'upsert' | 'ignore' = 'upsert'): SqlStatement[] {
-  return statements('sample_chunks', rows, SAMPLE_CHUNK_COLUMNS, chunkConflict(SAMPLE_CHUNK_COLUMNS), (row) => [row.server_id, row.chunk_ts, row.n, row.data], mode);
+  const withR2 = rows.some((row) => row.r2_key != null);
+  const withBytes = rows.some((row) => row.bytes !== undefined);
+  const columns = withR2
+    ? withBytes ? SAMPLE_CHUNK_R2_BYTES_COLUMNS : SAMPLE_CHUNK_R2_COLUMNS
+    : withBytes ? SAMPLE_CHUNK_BYTES_COLUMNS : SAMPLE_CHUNK_COLUMNS;
+  return statements('sample_chunks', rows, columns, chunkConflict(columns), (row) => {
+    const values: D1Value[] = [row.server_id, row.chunk_ts, row.n, row.r2_key ? EMPTY_BLOB : row.data];
+    if (withR2) values.push(row.r2_key ?? null);
+    if (withBytes) values.push(row.bytes ?? (row.r2_key ? 0 : row.data.length));
+    return values;
+  }, mode);
 }
 
 export function rollupChunkStatements(rows: readonly RollupChunkRow[], mode: 'upsert' | 'ignore' = 'upsert'): SqlStatement[] {
-  return statements('rollup_chunks', rows, ROLLUP_CHUNK_COLUMNS, chunkConflict(ROLLUP_CHUNK_COLUMNS), (row) => [row.server_id, row.resolution, row.chunk_ts, row.n, row.data], mode);
+  const withR2 = rows.some((row) => row.r2_key != null);
+  const withBytes = rows.some((row) => row.bytes !== undefined);
+  const columns = withR2
+    ? withBytes ? ROLLUP_CHUNK_R2_BYTES_COLUMNS : ROLLUP_CHUNK_R2_COLUMNS
+    : withBytes ? ROLLUP_CHUNK_BYTES_COLUMNS : ROLLUP_CHUNK_COLUMNS;
+  return statements('rollup_chunks', rows, columns, chunkConflict(columns), (row) => {
+    const values: D1Value[] = [row.server_id, row.resolution, row.chunk_ts, row.n, row.r2_key ? EMPTY_BLOB : row.data];
+    if (withR2) values.push(row.r2_key ?? null);
+    if (withBytes) values.push(row.bytes ?? (row.r2_key ? 0 : row.data.length));
+    return values;
+  }, mode);
 }
 
 export function checkpointStatements(rows: readonly CheckpointRow[]): SqlStatement[] {

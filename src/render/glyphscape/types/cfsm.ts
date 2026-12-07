@@ -119,6 +119,7 @@ export interface Server {
   boot_time: string
   agent_version?: string
   last_updated: number
+  last_seen_ts?: number
   timestamp: number
   is_online?: boolean
   sysConfig?: SysConfig

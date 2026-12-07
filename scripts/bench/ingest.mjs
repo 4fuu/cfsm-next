@@ -150,7 +150,7 @@ async function measureWebSocket(options) {
       request_bytes: requestBytes[0] ?? null,
       reports_sent: requestBytes.length,
       errors,
-      latency_note: 'The agent WebSocket protocol has no required per-report acknowledgement; send latency is not end-to-end acceptance latency. Use hub.mjs for report-to-browser-tick latency.',
+      latency_note: 'The agent WebSocket protocol has no required per-report acknowledgement; send latency is not end-to-end acceptance latency. Use hub.mjs for report-to-browser-update latency.',
       counters: counterReport(before, after, options.n),
     };
   } finally {

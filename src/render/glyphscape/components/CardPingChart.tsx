@@ -153,7 +153,7 @@ export function SparkPingChart({
                 <ProbeLabel line={line} grid={grid} color={grid ? color : undefined} />
               </span>
               <span aria-hidden className="min-w-0 flex-1 border-b border-dotted border-border/55" />
-              <span className={cn("tnum shrink-0 whitespace-nowrap", latencyTone(shownVal))}>
+              <span data-live={`ping-${line.key}`} className={cn("tnum shrink-0 whitespace-nowrap", latencyTone(shownVal))}>
                 <LatestValue line={line} value={shownVal} showLoss={activeTs === null} tight={grid} />
               </span>
             </div>

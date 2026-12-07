@@ -25,10 +25,12 @@ type Meta struct {
 }
 
 type Result struct {
-	StatusCode int
-	Body       []byte
-	Header     http.Header
-	ViaWS      bool
+	StatusCode        int
+	Body              []byte
+	Header            http.Header
+	ViaWS             bool
+	NextWSReportAfter time.Duration
+	NextD1WriteAfter  time.Duration
 }
 
 type StatusError struct {

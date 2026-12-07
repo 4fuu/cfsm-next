@@ -15,6 +15,7 @@
     "deploy": "node scripts/build.mjs && wrangler deploy",
     "test": "node --test test/ && vitest run --config src/render/vitest.config.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p src/render/tsconfig.json",
+    "bench:agent": "node scripts/bench/agent.mjs",
     "bench:ingest": "node scripts/bench/ingest.mjs",
     "bench:page": "node scripts/bench/page.mjs",
     "bench:storage": "node scripts/bench/storage.mjs",

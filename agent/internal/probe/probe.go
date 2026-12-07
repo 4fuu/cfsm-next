@@ -26,6 +26,19 @@ type Result struct {
 type Snapshot map[string]Result
 
 var tcpProbe = tcpPing
+var lookupIPAddr = net.DefaultResolver.LookupIPAddr
+
+const dnsCacheTTL = 5 * time.Minute
+
+type dnsCacheEntry struct {
+	ip      *net.IPAddr
+	expires time.Time
+}
+
+var dnsCache = struct {
+	sync.Mutex
+	entries map[string]dnsCacheEntry
+}{entries: make(map[string]dnsCacheEntry)}
 
 func Round(ctx context.Context, mode, source string, targets map[string]string, timeout time.Duration) Snapshot {
 	if timeout <= 0 {
@@ -149,10 +162,6 @@ func resolve(ctx context.Context, host, source string) (*net.IPAddr, error) {
 	if ip := net.ParseIP(host); ip != nil {
 		return &net.IPAddr{IP: ip}, nil
 	}
-	addresses, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil {
-		return nil, err
-	}
 	wantFamily := 0
 	if ip := net.ParseIP(source); ip != nil {
 		if ip.To4() != nil {
@@ -160,6 +169,18 @@ func resolve(ctx context.Context, host, source string) (*net.IPAddr, error) {
 		} else {
 			wantFamily = 6
 		}
+	}
+	key := fmt.Sprintf("%s\x00%d", host, wantFamily)
+	dnsCache.Lock()
+	cached, ok := dnsCache.entries[key]
+	dnsCache.Unlock()
+	if ok && time.Now().Before(cached.expires) {
+		return &net.IPAddr{IP: cached.ip.IP}, nil
+	}
+
+	addresses, err := lookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
 	}
 	for _, address := range addresses {
 		if address.IP == nil {
@@ -171,7 +192,10 @@ func resolve(ctx context.Context, host, source string) (*net.IPAddr, error) {
 		if wantFamily == 6 && address.IP.To4() != nil {
 			continue
 		}
-		return &address, nil
+		dnsCache.Lock()
+		dnsCache.entries[key] = dnsCacheEntry{ip: &net.IPAddr{IP: address.IP}, expires: time.Now().Add(dnsCacheTTL)}
+		dnsCache.Unlock()
+		return &net.IPAddr{IP: address.IP}, nil
 	}
 	return nil, fmt.Errorf("no address for %s", host)
 }

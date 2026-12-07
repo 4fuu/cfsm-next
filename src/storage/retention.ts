@@ -18,6 +18,15 @@ function yearsAgo(now: number, years: number): number {
   return date.getTime();
 }
 
+export function retentionCutoffs(now: number, maxAgeDays = 30): { raw: number; fiveMinute: number; hourly: number } {
+  const ageCutoff = now - maxAgeDays * DAY_MS;
+  return {
+    raw: Math.max(now - RETENTION.rawHours * 3_600_000, ageCutoff),
+    fiveMinute: Math.max(now - RETENTION.fiveMinuteDays * DAY_MS, ageCutoff),
+    hourly: Math.max(utcMonthStart(yearsAgo(now, RETENTION.hourlyYears)), ageCutoff),
+  };
+}
+
 function boundedDelete(table: 'sample_chunks' | 'rollup_chunks', resolution: '5m' | '1h' | null, cutoff: number, batchSize: number): SqlStatement {
   const filter = resolution ? 'resolution = ? AND chunk_ts < ?' : 'chunk_ts < ?';
   const columns = resolution ? 'server_id, resolution, chunk_ts' : 'server_id, chunk_ts';
@@ -32,16 +41,20 @@ function boundedDelete(table: 'sample_chunks' | 'rollup_chunks', resolution: '5m
 
 export function planRetention(options: {
   now: number;
+  maxAgeDays?: number;
   batchSize?: number;
 }): RetentionPlan {
   const { now } = options;
   if (!Number.isFinite(now)) throw new TypeError('now must be finite');
   const batchSize = options.batchSize ?? 500;
   if (!Number.isSafeInteger(batchSize) || batchSize <= 0) throw new RangeError('batchSize must be a positive integer');
+  const maxAgeDays = options.maxAgeDays ?? 30;
+  if (!Number.isSafeInteger(maxAgeDays) || maxAgeDays <= 0) throw new RangeError('maxAgeDays must be a positive integer');
+  const cutoffs = retentionCutoffs(now, maxAgeDays);
   const d1 = [
-    boundedDelete('sample_chunks', null, now - RETENTION.rawHours * 3_600_000, batchSize),
-    boundedDelete('rollup_chunks', '5m', now - RETENTION.fiveMinuteDays * DAY_MS, batchSize),
-    boundedDelete('rollup_chunks', '1h', utcMonthStart(yearsAgo(now, RETENTION.hourlyYears)), batchSize),
+    boundedDelete('sample_chunks', null, cutoffs.raw, batchSize),
+    boundedDelete('rollup_chunks', '5m', cutoffs.fiveMinute, batchSize),
+    boundedDelete('rollup_chunks', '1h', cutoffs.hourly, batchSize),
   ];
   return { now, d1 };
 }

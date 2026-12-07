@@ -199,6 +199,8 @@ const INITIAL_BACKOFF_MS = 1000
 const MAX_BACKOFF_MS = 30000
 const MAX_RECONNECT_ATTEMPTS = 10
 const RENDER_THROTTLE_MS = 1000
+const HEARTBEAT_MS = 15_000
+const STALE_MS = 12_000
 
 export class CfsmWsManager {
   private targets: WsConnectionTarget[] = []
@@ -207,6 +209,8 @@ export class CfsmWsManager {
   private attempts = new Map<string, number>()
   private sampleBuffer = new Map<string, Map<string, Partial<Server>>>()
   private flushTimer: number | null = null
+  private heartbeatTimer: number | null = null
+  private lastFrameAt = Date.now()
   private sessionTimeoutTimer: number | null = null
   private timeoutMinutes = 0
   private stopped = true
@@ -227,6 +231,7 @@ export class CfsmWsManager {
 
     this.bindVisibilityListener()
     this.startFlushLoop()
+    this.startHeartbeat()
     this.armSessionTimeout()
 
     if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
@@ -252,6 +257,7 @@ export class CfsmWsManager {
     this.unbindVisibilityListener()
     this.closeAllSockets()
     this.clearFlushLoop()
+    this.clearHeartbeat()
     this.clearSessionTimeout()
     this.sampleBuffer.clear()
     this.attempts.clear()
@@ -295,6 +301,29 @@ export class CfsmWsManager {
     if (this.flushTimer !== null) {
       clearInterval(this.flushTimer)
       this.flushTimer = null
+    }
+  }
+
+  private startHeartbeat() {
+    this.clearHeartbeat()
+    this.lastFrameAt = Date.now()
+    this.heartbeatTimer = window.setInterval(() => {
+      if (Date.now() - this.lastFrameAt > STALE_MS) {
+        this.callbacks.onStatusChange?.(false)
+        this.closeAllSockets()
+        for (const target of this.targets) this.connectTarget(target)
+        return
+      }
+      for (const ws of this.sockets.values()) {
+        try { ws.send(JSON.stringify({ type: 'ping', ts: Date.now() })) } catch { /* socket closed */ }
+      }
+    }, HEARTBEAT_MS)
+  }
+
+  private clearHeartbeat() {
+    if (this.heartbeatTimer !== null) {
+      clearInterval(this.heartbeatTimer)
+      this.heartbeatTimer = null
     }
   }
 
@@ -369,6 +398,7 @@ export class CfsmWsManager {
     }
 
     ws.onmessage = (ev) => {
+      this.lastFrameAt = Date.now()
       try {
         const msg = JSON.parse(String(ev.data)) as HubFrame | WsMessage
         if (msg.type === 'hello') {
@@ -408,6 +438,17 @@ export class CfsmWsManager {
               const prev = buf.get(upd.serverId)
               buf.set(upd.serverId, prev ? { ...prev, ...withTs } : { ...withTs })
             }
+          }
+        }
+        if (msg.type === 'presence' && Array.isArray(msg.servers)) {
+          let buf = this.sampleBuffer.get(target.baseUrl)
+          if (!buf) {
+            buf = new Map()
+            this.sampleBuffer.set(target.baseUrl, buf)
+          }
+          for (const update of msg.servers) {
+            const prev = buf.get(update.id)
+            if (prev) buf.set(update.id, { ...prev, is_online: update.online, last_seen_ts: update.lastSeenTs })
           }
         }
       } catch {

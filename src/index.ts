@@ -18,6 +18,7 @@ export interface Env {
   DB: D1Database;
   HUB: DurableObjectNamespace<Hub>;
   ASSETS: Fetcher;
+  HISTORY_BUCKET?: R2Bucket;
   API_SECRET: string;
   BENCH_COUNTERS?: string;
   PAGE_CACHE?: string;
@@ -53,19 +54,27 @@ async function hubServers(env: Env): Promise<LiveServer[]> {
   return (await hubState(env)).servers;
 }
 
-async function hubOpenPoints(env: Env, id: string, from: number, to: number): Promise<HistoryPoint[]> {
+async function hubServer(env: Env, serverId: string): Promise<LiveServer | null> {
+  const id = env.HUB.idFromName('global');
+  const url = new URL('https://hub/server');
+  url.searchParams.set('id', serverId);
+  const response = await env.HUB.get(id).fetch(url);
+  if (!response.ok) return null;
+  return response.json<LiveServer>();
+}
+
+async function hubHistoryServer(env: Env, id: string, from: number, to: number): Promise<{ points: HistoryPoint[]; server: LiveServer | null }> {
   try {
     const hubId = env.HUB.idFromName('global');
-    const url = new URL('https://hub/open');
+    const url = new URL('https://hub/history/server');
     url.searchParams.set('id', id);
     url.searchParams.set('from', String(from));
     url.searchParams.set('to', String(to));
     const response = await env.HUB.get(hubId).fetch(url);
-    if (!response.ok) return [];
-    const data = await response.json<{ points: HistoryPoint[] }>();
-    return data.points;
+    if (!response.ok) return { points: [], server: null };
+    return response.json<{ points: HistoryPoint[]; server: LiveServer | null }>();
   } catch {
-    return [];
+    return { points: [], server: null };
   }
 }
 
@@ -168,8 +177,8 @@ async function renderPage(request: Request, env: Env, ctx: ExecutionContext): Pr
       const requestedHours = Number(url.searchParams.get('hours') ?? HISTORY_RANGES[0]!.hours);
       const hours = HISTORY_RANGES.some(range => range.hours === requestedHours) ? requestedHours : HISTORY_RANGES[0]!.hours;
       const now = Date.now();
-      const open = await hubOpenPoints(env, serverId, now - hours * 3_600_000, now);
-      history = await loadHistory(env, { id: serverId, hours, now, open });
+      const open = await hubHistoryServer(env, serverId, now - hours * 3_600_000, now);
+      history = await loadHistory(env, { id: serverId, hours, now, open: open.points });
     } else {
       notFound = true;
     }
@@ -190,6 +199,37 @@ async function renderPage(request: Request, env: Env, ctx: ExecutionContext): Pr
   return page;
 }
 
+interface RenderedPage {
+  body: string;
+  status: number;
+  statusText: string;
+  headers: Headers;
+}
+
+const pageRenders = new Map<string, Promise<RenderedPage>>();
+
+function renderPageSnapshot(request: Request, env: Env, ctx: ExecutionContext): Promise<RenderedPage> {
+  return renderPage(request, env, ctx).then(async (response) => ({
+    body: await response.text(),
+    status: response.status,
+    statusText: response.statusText,
+    headers: new Headers(response.headers),
+  }));
+}
+
+function renderPageOnce(request: Request, env: Env, ctx: ExecutionContext): Promise<RenderedPage> {
+  if (['authorization', 'cookie', 'x-app-password', 'x-turnstile-token', 'x-turnstile-verified'].some((name) => request.headers.has(name))) {
+    return renderPageSnapshot(request, env, ctx);
+  }
+  const key = `${request.url}\n${request.headers.get('accept-language') ?? ''}`;
+  const current = pageRenders.get(key);
+  if (current) return current;
+  const pending = renderPageSnapshot(request, env, ctx);
+  pageRenders.set(key, pending);
+  void pending.then(() => pageRenders.delete(key), () => pageRenders.delete(key));
+  return pending;
+}
+
 async function handlePage(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const bypass = env.BENCH_COUNTERS === 'true' && new URL(request.url).searchParams.has('__bench_no_cache');
   if (env.PAGE_CACHE !== 'false' && !bypass) {
@@ -204,12 +244,13 @@ async function handlePage(request: Request, env: Env, ctx: ExecutionContext): Pr
         const headers = new Headers(cached.response.headers);
         headers.set('x-cache', isFreshPage(cached.age) ? 'HIT' : 'STALE');
         headers.set('x-cfsm-render-ms', '0.00');
-        if (!isFreshPage(cached.age)) ctx.waitUntil(renderPage(request, env, ctx));
+        if (!isFreshPage(cached.age)) ctx.waitUntil(renderPageOnce(request, env, ctx).then(() => {}));
         return new Response(cached.response.body, { status: cached.response.status, statusText: cached.response.statusText, headers });
       }
     }
   }
-  return renderPage(request, env, ctx);
+  const rendered = await renderPageOnce(request, env, ctx);
+  return new Response(rendered.body, { status: rendered.status, statusText: rendered.statusText, headers: rendered.headers });
 }
 
 export default {
@@ -303,7 +344,7 @@ export default {
       if (access.response) return access.response;
       const id = url.searchParams.get('id');
       if (!id) return json({ error: 'Missing ID', code: 400 }, 400);
-      const server = (await hubServers(env)).find(item => item.id === id);
+      const server = await hubServer(env, id);
       if (!server || (!access.authorized && server.is_hidden === '1')) return json({ error: 'Server not found', code: 404 }, 404);
       return json({ ...server, sysConfig: sysConfigFromSettings(settings) }, 200, dataCache(settings, access.authorized));
     }
@@ -318,10 +359,10 @@ export default {
       const server = await getServer(env.DB, id);
       if (!server || (!access.authorized && server.is_hidden === '1')) return json({ error: 'Server not found', code: 404 }, 404);
       const now = Date.now();
-      const open = await hubOpenPoints(env, id, now - hours * 3_600_000, now);
-      const history = await loadHistory(env, { id, hours, now, open });
+      const open = await hubHistoryServer(env, id, now - hours * 3_600_000, now);
+      const history = await loadHistory(env, { id, hours, now, open: open.points });
       if (url.pathname === '/api/history') return json(history, 200, dataCache(settings, access.authorized));
-      const live = (await hubServers(env)).find(item => item.id === id) ?? { ...server, ram_total: 0, swap_total: 0, disk_total: 0, kernel_version: '', gpu_info: [] } as unknown as LiveServer;
+      const live = open.server ?? { ...server, ram_total: 0, swap_total: 0, disk_total: 0, kernel_version: '', gpu_info: [] } as unknown as LiveServer;
       const rows = history.points.map(point => historyCompatibilityPoint(point, live));
       const response = new Response(JSON.stringify(rows), { headers: { 'content-type': 'application/json', 'cache-control': dataCache(settings, access.authorized), 'x-cache': 'MISS' } });
       return response;

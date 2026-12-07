@@ -14,6 +14,8 @@ export interface AdminSettings {
   preferred_theme?: string
   default_language?: string
   long_history_points?: string | number
+  history_retention_days?: string | number
+  history_max_mb?: string | number
   username?: string
   password?: string
   password_configured?: boolean
@@ -180,6 +182,8 @@ export function createAdminState(overrides: Partial<AdminPageState> = {}): Admin
       preferred_theme: 'auto',
       default_language: 'auto',
       long_history_points: '120',
+      history_retention_days: '30',
+      history_max_mb: '500',
       username: 'admin',
       notification_webhook_enabled: 'false',
       notification_webhook_method: 'POST',

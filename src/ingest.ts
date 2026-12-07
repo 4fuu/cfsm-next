@@ -280,8 +280,8 @@ export async function buildAgentConfig(server: ServerMeta, settings: SettingsVal
   const resetDay = Number.isInteger(resetNumber) && resetNumber >= 0 && resetNumber <= 31 ? resetNumber : 1;
   const wssEnabled = settingString(settings, 'wss_report_enabled', 'true') === 'true';
   const connectionMode = wssEnabled ? (serverString(server, 'connection_mode', 'auto') || 'auto') : 'http';
-  if (schemaVersion >= 5 && connectionMode === 'auto' && wssEnabled && (collectInterval === 0 || collectInterval > wssReportInterval)) {
-    collectInterval = wssReportInterval;
+  if (schemaVersion >= 5 && connectionMode === 'auto' && wssEnabled && collectInterval === 0) {
+    collectInterval = 10;
   }
   const pingMode = serverString(server, 'ping_mode', 'tcp') || 'tcp';
   const params = new URLSearchParams();

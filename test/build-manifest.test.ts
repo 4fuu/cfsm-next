@@ -16,6 +16,8 @@ test('dashboard manifest counts unknown startup imports and separates deferred d
         ['dist/assets/core.js', 'import-statement'],
         ['dist/assets/scene.js', 'dynamic-import'],
         ['dist/assets/globe.js', 'dynamic-import'],
+        ['dist/assets/globe-island.js', 'dynamic-import'],
+        ['dist/assets/hydrate.js', 'dynamic-import'],
         ['dist/assets/detail.js', 'dynamic-import'],
         ['dist/assets/future.js', 'dynamic-import'],
       ]),
@@ -32,6 +34,14 @@ test('dashboard manifest counts unknown startup imports and separates deferred d
       'dist/assets/globe.js': output('src/render/glyphscape/components/Globe.tsx', [
         ['dist/assets/core.js', 'import-statement'],
       ]),
+      'dist/assets/globe-island.js': output('src/render/globe-island.tsx', [
+        ['dist/assets/core.js', 'import-statement'],
+        ['dist/assets/globe.js', 'import-statement'],
+      ]),
+      'dist/assets/hydrate.js': output('src/render/hydrate.tsx', [
+        ['dist/assets/core.js', 'import-statement'],
+        ['dist/assets/detail.js', 'dynamic-import'],
+      ]),
       'dist/assets/detail.js': output('src/render/glyphscape/components/NodeDetail.tsx', []),
       'dist/assets/future.js': output('src/render/glyphscape/components/Future.tsx', []),
     },
@@ -39,6 +49,6 @@ test('dashboard manifest counts unknown startup imports and separates deferred d
 
   assert.deepEqual(classifyDashboardOutputs(metafile, 'dist/assets/app.js', root), {
     dashboard: ['dist/assets/app.js', 'dist/assets/core.js', 'dist/assets/future.js'],
-    deferred: ['dist/assets/globe.js', 'dist/assets/pond.js', 'dist/assets/scene-shared.js', 'dist/assets/scene.js'],
+    deferred: ['dist/assets/globe-island.js', 'dist/assets/globe.js', 'dist/assets/hydrate.js', 'dist/assets/pond.js', 'dist/assets/scene-shared.js', 'dist/assets/scene.js'],
   })
 })

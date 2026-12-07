@@ -53,6 +53,8 @@ For a private repository, authenticate the script download as well as the releas
 
 The installer supports systemd, OpenRC, and a detached no-init fallback. Common upstream flags are accepted, including `-instance`, `-interval`, `-collect_interval`, `-wss_report_interval`, `-ct`, `-cu`, `-cm`, `-bd`/`-bgp`, `-node_1` through `-node_4`, `-interface`, `-reset_day`, `-connection_mode`, `-ping_mode`, `-ping_source`, `-ua`, `-rx_correction`, and `-tx_correction`. Automatic updates are intentionally rejected because runtime network access is limited to the worker and probe targets.
 
+In auto WebSocket mode the agent follows the Hub's `nextWssReportAfterMs`: it uses the fast interval only while a browser subscribes to that server and backs off to the normal report interval otherwise. A `watch` frame wakes it immediately when a browser opens or closes. Every report carries `config_schema` and `config_md5`, so a successful configuration update is not repeated on the next frame. Probe hostnames are cached for 5 minutes to avoid repeating DNS lookups on every 5-second round.
+
 ```sh
 cfsm-agent install -id=SERVER_ID -secret=SECRET -url=WORKER_URL -instance=eth1
 cfsm-agent uninstall -instance=eth1

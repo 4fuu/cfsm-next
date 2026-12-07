@@ -58,7 +58,7 @@ const NICE_STEPS = [
 
 function preferredTier(hours: number): HistoryResolution {
   if (hours <= 48) return 'raw';
-  if (hours <= 8_760) return '5m';
+  if (hours <= 720) return '5m';
   return '1h';
 }
 
@@ -189,7 +189,7 @@ export function findGaps(points: readonly HistoryPoint[], from: number, to: numb
   const ordered = [...points].sort((a, b) => a.ts - b.ts);
   const deltas = ordered.slice(1).map((point, index) => point.ts - ordered[index]!.ts).filter((delta) => delta > 0);
   const expected = expectedStep === RAW_STEP_MS
-    ? Math.max(1_000, Math.min(60_000, median(deltas) || RAW_STEP_MS))
+    ? Math.max(60_000, median(deltas) || RAW_STEP_MS)
     : expectedStep;
   const gaps: Span[] = [];
   if (ordered[0]!.ts - from > expected) gaps.push({ from, to: ordered[0]!.ts });

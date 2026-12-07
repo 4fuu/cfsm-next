@@ -762,7 +762,7 @@ function ProbeRow({
         <ProbeLabel line={line} grid={false} rowsNameMax="max-w-[3.25rem]" />
       </span>
       <ProbeBlocks line={line} realtimeOnly={realtimeOnly} className="h-2.5" />
-      <span className={cn("tnum text-right whitespace-nowrap", latencyTone(line.latest))} data-tip={summary}>
+      <span data-live={`ping-${line.key}`} className={cn("tnum text-right whitespace-nowrap", latencyTone(line.latest))} data-tip={summary}>
         <LatestValue line={line} />
       </span>
     </div>
@@ -781,7 +781,7 @@ function ProbeCell({ line, hours, realtimeOnly = false }: { line: ProbeLine; hou
         >
           <ProbeLabel line={line} grid />
         </span>
-        <span className={cn("tnum ml-auto shrink-0 whitespace-nowrap", latencyTone(line.latest))} data-tip={summary}>
+        <span data-live={`ping-${line.key}`} className={cn("tnum ml-auto shrink-0 whitespace-nowrap", latencyTone(line.latest))} data-tip={summary}>
           <LatestValue line={line} tight />
         </span>
       </div>

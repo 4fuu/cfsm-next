@@ -22,40 +22,54 @@ import {
 import type { CheckpointRow, RollupChunkRow, SampleChunkRow, SqlStatement } from './d1.ts';
 import { createRollupReducer, downsample } from './rollup.ts';
 import type { BucketStateSnapshot, NumericHistoryKey, ReducerSnapshot, RollupBucket, RollupReducer } from './rollup.ts';
-import { planRetention } from './retention.ts';
+import { planRetention, retentionCutoffs } from './retention.ts';
+import { getHistoryChunk, historyChunkKey, putHistoryChunk } from './r2.ts';
 
 const TYPES = checkpointRecordTypes();
 const CHECKPOINT_INTERVAL_MS = 10 * 60_000;
+export const RAW_SAMPLE_INTERVAL_MS = 10_000;
 
 interface ServerState {
   latest: StoredSample | null;
   rawHours: Map<number, Sample[]>;
+  lastRawTs: number;
   minuteReducer: RollupReducer;
   minuteBuckets: RollupBucket[];
   fiveMinuteDays: Map<number, RollupBucket[]>;
   hourlyDays: Map<number, RollupBucket[]>;
   lastCheckpointTs: number;
+  dirty: boolean;
 }
 
 export interface HistoryWriterEnv {
   DB: D1Database;
+  HISTORY_BUCKET?: R2Bucket;
+}
+
+export interface TickOptions {
+  maxAgeDays?: number;
+  maxBytes?: number;
 }
 
 export interface TickReport {
   checkpoints: number;
   sampleChunks: number;
   rollupChunks: number;
+  evictedChunks: number;
+  evictedBytes: number;
 }
 
 function emptyState(): ServerState {
   return {
     latest: null,
     rawHours: new Map(),
+    lastRawTs: 0,
     minuteReducer: createRollupReducer(['1m']),
     minuteBuckets: [],
     fiveMinuteDays: new Map(),
     hourlyDays: new Map(),
     lastCheckpointTs: 0,
+    dirty: false,
   };
 }
 
@@ -117,6 +131,7 @@ function restoreCheckpoint(bytes: Uint8Array | ArrayBuffer, state: ServerState, 
       const samples = state.rawHours.get(hour) ?? [];
       samples.push(sample);
       state.rawHours.set(hour, samples);
+      state.lastRawTs = Math.max(state.lastRawTs, sample.ts);
     } else if (type === TYPES.previous) {
       previous = {
         rx: typeof record.net_rx === 'number' ? record.net_rx : undefined,
@@ -230,6 +245,7 @@ export class HistoryWriter {
   private readonly knownServerIds = new Set<string>();
   private readonly env: HistoryWriterEnv;
   private readonly checkpointIntervalMs: number;
+  private lastRetentionHour = 0;
 
   constructor(env: HistoryWriterEnv, checkpointIntervalMs = CHECKPOINT_INTERVAL_MS) {
     if (!Number.isSafeInteger(checkpointIntervalMs) || checkpointIntervalMs <= 0) throw new RangeError('checkpoint interval must be positive');
@@ -274,11 +290,15 @@ export class HistoryWriter {
     const ordered = [...samples].sort((a, b) => a.ts - b.ts);
     for (const sample of ordered) {
       if (!Number.isFinite(sample.ts)) throw new TypeError('sample.ts must be finite');
-      const hour = Math.floor(sample.ts / HOUR_MS) * HOUR_MS;
-      const raw = state.rawHours.get(hour) ?? [];
-      raw.push(sample);
-      state.rawHours.set(hour, raw);
+      if (state.lastRawTs === 0 || sample.ts - state.lastRawTs >= RAW_SAMPLE_INTERVAL_MS) {
+        const hour = Math.floor(sample.ts / HOUR_MS) * HOUR_MS;
+        const raw = state.rawHours.get(hour) ?? [];
+        raw.push(sample);
+        state.rawHours.set(hour, raw);
+        state.lastRawTs = sample.ts;
+      }
       state.latest = sample;
+      state.dirty = true;
       for (const bucket of state.minuteReducer.push(sample)) addMinute(state, bucket);
     }
   }
@@ -296,18 +316,31 @@ export class HistoryWriter {
     return this.states.get(serverId)?.latest ?? null;
   }
 
+  hasPendingWork(): boolean {
+    for (const state of this.states.values()) {
+      if (state.dirty || state.rawHours.size > 0 || state.fiveMinuteDays.size > 0 || state.hourlyDays.size > 0) return true;
+    }
+    return false;
+  }
+
+  retentionDue(now: number): boolean {
+    return Math.floor(now / HOUR_MS) * HOUR_MS > this.lastRetentionHour;
+  }
+
   /**
    * The newest sample in the stored raw chunks. A Hub that starts before its
    * first checkpoint (a fresh deploy, or right after a data import) has no
    * `latest` in memory, and the newest raw hour still carries the last report.
    */
   async latestStored(serverId: string): Promise<StoredSample | null> {
-    const row = await this.env.DB.prepare('SELECT data FROM sample_chunks WHERE server_id = ? ORDER BY chunk_ts DESC LIMIT 1')
+    const row = await this.env.DB.prepare('SELECT data, r2_key FROM sample_chunks WHERE server_id = ? ORDER BY chunk_ts DESC LIMIT 1')
       .bind(serverId)
-      .first<{ data: ArrayBuffer }>();
+      .first<{ data: ArrayBuffer; r2_key: string | null }>();
     if (!row) return null;
+    if (row.r2_key && !this.env.HISTORY_BUCKET) throw new Error('History chunk references R2 but HISTORY_BUCKET is not configured');
+    const data = row.r2_key ? await getHistoryChunk(this.env.HISTORY_BUCKET!, row.r2_key) : row.data;
     let newest: StoredSample | null = null;
-    for (const record of decodeChunk('samples', row.data)) {
+    for (const record of decodeChunk('samples', data)) {
       const sample = sampleFromRecord(record);
       if (!newest || sample.ts > newest.ts) newest = sample;
     }
@@ -337,9 +370,70 @@ export class HistoryWriter {
     return resolution === 'raw' ? points : downsample(points, step);
   }
 
-  async tick(now: number): Promise<TickReport> {
+  private async retentionR2Keys(now: number, maxAgeDays: number, batchSize = 500): Promise<string[]> {
+    const cutoffs = retentionCutoffs(now, maxAgeDays);
+    const queries = [
+      { sql: 'SELECT r2_key FROM sample_chunks WHERE r2_key IS NOT NULL AND chunk_ts < ? LIMIT ?', params: [cutoffs.raw, batchSize] },
+      { sql: "SELECT r2_key FROM rollup_chunks WHERE r2_key IS NOT NULL AND resolution = '5m' AND chunk_ts < ? LIMIT ?", params: [cutoffs.fiveMinute, batchSize] },
+      { sql: "SELECT r2_key FROM rollup_chunks WHERE r2_key IS NOT NULL AND resolution = '1h' AND chunk_ts < ? LIMIT ?", params: [cutoffs.hourly, batchSize] },
+    ];
+    const keys: string[] = [];
+    for (const query of queries) {
+      const rows = await this.env.DB.prepare(query.sql).bind(...query.params).all<{ r2_key: string }>();
+      for (const row of rows.results) if (row.r2_key) keys.push(row.r2_key);
+    }
+    return keys;
+  }
+
+  private async retainedBytes(): Promise<number> {
+    const row = await this.env.DB.prepare(`SELECT
+      (SELECT COALESCE(SUM(bytes), 0) FROM sample_chunks) +
+      (SELECT COALESCE(SUM(bytes), 0) FROM rollup_chunks) AS total`).first<{ total: number | string }>();
+    return Number(row?.total ?? 0);
+  }
+
+  private async evictOldest(maxBytes: number): Promise<{ chunks: number; bytes: number }> {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new RangeError('maxBytes must be a positive integer');
+    let chunks = 0;
+    let bytes = 0;
+    while (true) {
+      const total = await this.retainedBytes();
+      if (total <= maxBytes) break;
+      const rows = await this.env.DB.prepare(`SELECT kind, server_id, resolution, chunk_ts, bytes, r2_key FROM (
+        SELECT 'sample' AS kind, server_id, NULL AS resolution, chunk_ts, bytes, r2_key FROM sample_chunks
+        UNION ALL
+        SELECT 'rollup' AS kind, server_id, resolution, chunk_ts, bytes, r2_key FROM rollup_chunks
+      ) ORDER BY chunk_ts ASC, server_id ASC, kind ASC LIMIT 500`)
+        .all<{ kind: 'sample' | 'rollup'; server_id: string; resolution: '5m' | '1h' | null; chunk_ts: number; bytes: number; r2_key: string | null }>();
+      if (rows.results.length === 0) break;
+      let removed = 0;
+      let count = 0;
+      while (count < rows.results.length && total - removed > maxBytes) {
+        removed += Number(rows.results[count]!.bytes || 0);
+        count += 1;
+      }
+      const selected = rows.results.slice(0, count);
+      const statements: SqlStatement[] = selected.map((row) => row.kind === 'sample'
+        ? { sql: 'DELETE FROM sample_chunks WHERE server_id = ? AND chunk_ts = ?', params: [row.server_id, row.chunk_ts] }
+        : { sql: 'DELETE FROM rollup_chunks WHERE server_id = ? AND resolution = ? AND chunk_ts = ?', params: [row.server_id, row.resolution, row.chunk_ts] });
+      await execute(this.env.DB, statements);
+      if (this.env.HISTORY_BUCKET) {
+        const keys = selected.map((row) => row.r2_key).filter((key): key is string => Boolean(key));
+        await Promise.all(keys.map((key) => this.env.HISTORY_BUCKET!.delete(key)));
+      }
+      chunks += selected.length;
+      bytes += removed;
+    }
+    return { chunks, bytes };
+  }
+
+  resetRetention(): void {
+    this.lastRetentionHour = 0;
+  }
+
+  async tick(now: number, options: TickOptions = {}): Promise<TickReport> {
     if (!Number.isFinite(now)) throw new TypeError('now must be finite');
-    const report: TickReport = { checkpoints: 0, sampleChunks: 0, rollupChunks: 0 };
+    const report: TickReport = { checkpoints: 0, sampleChunks: 0, rollupChunks: 0, evictedChunks: 0, evictedBytes: 0 };
     const sampleRows: SampleChunkRow[] = [];
     const rollupRows: RollupChunkRow[] = [];
     const rawDone: Array<[string, number]> = [];
@@ -353,7 +447,8 @@ export class HistoryWriter {
       const state = await this.state(serverId);
       for (const [hour, samples] of state.rawHours) {
         if (hour >= currentHour || samples.length === 0) continue;
-        sampleRows.push({ server_id: serverId, chunk_ts: hour, n: samples.length, data: encodeChunk('samples', samples.map(sampleRecord)) });
+        const data = encodeChunk('samples', samples.map(sampleRecord));
+        sampleRows.push({ server_id: serverId, chunk_ts: hour, n: samples.length, data, bytes: data.length });
         rawDone.push([serverId, hour]);
       }
       for (const day of [...state.fiveMinuteDays.keys()].sort((a, b) => a - b)) {
@@ -361,7 +456,8 @@ export class HistoryWriter {
         flushDay(state, day);
         const five = state.fiveMinuteDays.get(day) ?? [];
         if (five.length > 0) {
-          rollupRows.push({ server_id: serverId, resolution: '5m', chunk_ts: day, n: five.length, data: encodeRollupChunk(five) });
+          const data = encodeRollupChunk(five);
+          rollupRows.push({ server_id: serverId, resolution: '5m', chunk_ts: day, n: five.length, data, bytes: data.length });
         }
         fiveMinuteDone.push([serverId, day]);
       }
@@ -376,37 +472,76 @@ export class HistoryWriter {
           .flatMap(([, buckets]) => buckets)
           .sort((left, right) => left.ts - right.ts);
         if (hours.length === 0) continue;
-        rollupRows.push({ server_id: serverId, resolution: '1h', chunk_ts: month, n: hours.length, data: encodeRollupChunk(hours) });
+        const data = encodeRollupChunk(hours);
+        rollupRows.push({ server_id: serverId, resolution: '1h', chunk_ts: month, n: hours.length, data, bytes: data.length });
         hourlyDone.push([serverId, month]);
+      }
+    }
+
+    if (this.env.HISTORY_BUCKET) {
+      for (const row of sampleRows) {
+        const key = historyChunkKey(row.server_id, row.chunk_ts);
+        await putHistoryChunk(this.env.HISTORY_BUCKET, key, row.data);
+        row.r2_key = key;
+      }
+      for (const row of rollupRows) {
+        const key = historyChunkKey(row.server_id, row.chunk_ts, row.resolution);
+        await putHistoryChunk(this.env.HISTORY_BUCKET, key, row.data);
+        row.r2_key = key;
       }
     }
 
     await execute(this.env.DB, [...sampleChunkStatements(sampleRows), ...rollupChunkStatements(rollupRows)]);
     report.sampleChunks = sampleRows.length;
     report.rollupChunks = rollupRows.length;
-    for (const [serverId, hour] of rawDone) this.states.get(serverId)!.rawHours.delete(hour);
-    for (const [serverId, day] of fiveMinuteDone) this.states.get(serverId)!.fiveMinuteDays.delete(day);
+    for (const [serverId, hour] of rawDone) {
+      const state = this.states.get(serverId)!;
+      state.rawHours.delete(hour);
+      state.dirty = true;
+    }
+    for (const [serverId, day] of fiveMinuteDone) {
+      const state = this.states.get(serverId)!;
+      state.fiveMinuteDays.delete(day);
+      state.dirty = true;
+    }
     for (const [serverId, month] of hourlyDone) {
       const state = this.states.get(serverId)!;
       for (const day of state.hourlyDays.keys()) {
         if (utcMonthStart(day) === month) state.hourlyDays.delete(day);
       }
+      state.dirty = true;
     }
 
     const checkpoints: CheckpointRow[] = [];
     for (const [serverId, state] of this.states) {
-      if (now - state.lastCheckpointTs < this.checkpointIntervalMs) continue;
+      if (!state.dirty || now - state.lastCheckpointTs < this.checkpointIntervalMs) continue;
       checkpoints.push({ server_id: serverId, ts: now, data: encodeCheckpoint(state) });
     }
     if (checkpoints.length) {
       await execute(this.env.DB, checkpointStatements(checkpoints));
-      for (const checkpoint of checkpoints) this.states.get(checkpoint.server_id)!.lastCheckpointTs = checkpoint.ts;
+      for (const checkpoint of checkpoints) {
+        const state = this.states.get(checkpoint.server_id)!;
+        state.lastCheckpointTs = checkpoint.ts;
+        state.dirty = false;
+      }
       report.checkpoints = checkpoints.length;
     }
 
-    if (now % HOUR_MS === 0) {
-      const retention = planRetention({ now });
+    const retentionHour = Math.floor(now / HOUR_MS) * HOUR_MS;
+    if (retentionHour > this.lastRetentionHour) {
+      const maxAgeDays = options.maxAgeDays ?? 30;
+      const retention = planRetention({ now, maxAgeDays });
+      const r2Keys = this.env.HISTORY_BUCKET ? await this.retentionR2Keys(now, maxAgeDays) : [];
       await execute(this.env.DB, retention.d1);
+      if (r2Keys.length && this.env.HISTORY_BUCKET) {
+        await Promise.all(r2Keys.map((key) => this.env.HISTORY_BUCKET!.delete(key)));
+      }
+      if (options.maxBytes !== undefined) {
+        const evicted = await this.evictOldest(options.maxBytes);
+        report.evictedChunks = evicted.chunks;
+        report.evictedBytes = evicted.bytes;
+      }
+      this.lastRetentionHour = retentionHour;
     }
     return report;
   }

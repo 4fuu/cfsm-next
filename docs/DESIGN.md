@@ -16,8 +16,6 @@ it looks good, and asked that it be kept rather than reinterpreted. So:
   replacing a design choice is not.
 - **Do not shrink the code to save lines.** The user lifted the code cap for the
   frontend. Fidelity to the theme comes first.
-- Screenshots of the live site before the rewrite are in `docs/screenshots/before-*.jpg`.
-  They are the look to match.
 
 ## What the port may change
 
@@ -27,9 +25,12 @@ Only what the new backend and the platform require:
   `lib/cfsmAdapter.ts`, `lib/cfsmConfig.ts` and `lib/cfsmHttp.ts` are rewritten or adapted
   to the shapes in `src/shared/types.ts` and to the Hub's WebSocket frames. Components
   keep receiving the `Node` type they already expect.
-- **Rendering**: the page is rendered on the server with the data in the first response,
-  then hydrated. Scenes and the globe load after the first paint. The theme's
-  browser-only code moves into effects.
+- **Rendering**: the page is rendered on the server with the data in the first response.
+  A small bootstrap patches live values over that HTML, and the globe mounts as an
+  independent island after first paint. The full application hydrates after idle time
+  (at most six seconds) or the first pointer/keyboard interaction. Scenes and other
+  interaction-only code remain deferred. The theme's browser-only code moves into
+  effects.
 - **Runtime**: Preact with `preact/compat` in place of React, so the theme's JSX and hooks
   run unchanged at a fraction of the size. If a piece of the theme depends on React
   behaviour that `preact/compat` cannot provide, that piece may use React, and the port

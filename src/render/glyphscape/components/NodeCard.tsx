@@ -76,7 +76,7 @@ const StatusBadge = memo(function StatusBadge({ word, label, full, tone }: { wor
           tone === "online" ? "bg-online" : off ? "bg-offline" : "bg-muted-foreground/40",
         )}
       />
-      <span className={cn(label && !off && "@max-[22rem]:sr-only")}>{word}</span>
+      <span data-live="status-word" className={cn(label && !off && "@max-[22rem]:sr-only")}>{word}</span>
       {label && <span className={cn(off && "@max-[22rem]:sr-only")}>{label}</span>}
     </Badge>
   )
@@ -272,6 +272,7 @@ export const NodeCard = memo(function NodeCard({ node, price, remarks, rates, pr
     <Card
       onClick={() => onOpen(node.id)}
       data-node={node.id}
+      data-online={node.online ? 'true' : 'false'}
       className={cn(
         "@container min-w-0 cursor-pointer flex-col p-4 transition-colors outline-none hover:border-ring focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50",
         offline ? "border-hot/40 bg-(--offline-card) [--offline-card:color-mix(in_srgb,var(--hot)_5%,var(--card))]" : "bg-card",
@@ -311,22 +312,30 @@ export const NodeCard = memo(function NodeCard({ node, price, remarks, rates, pr
           <div inert={offline} className={cn("flex flex-1 flex-col", offline && "blur-[4px] grayscale opacity-45 select-none")}>
           <div className="mt-4 mb-4 grid grid-cols-2 gap-x-4 gap-y-4">
             <Meter
+              liveKey="cpu"
+              footKey="load"
               label={t("CPU {n} 核", { n: node.cpu_cores })}
               pct={m ? m.cpu : null}
               foot={m ? t("负载 {v}", { v: m.load.map((n) => n.toFixed(2)).join(" ") }) : "—"}
             />
             <Meter
+              liveKey="mem"
+              footKey="mem-pair"
               label={t("内存")}
               pct={m ? percent(m.mem_used, m.mem_total) : null}
               foot={m ? pair(m.mem_used, m.mem_total) : bytes(node.mem_total)}
             />
             <Meter
+              liveKey="disk"
+              footKey="disk-pair"
               label={t("硬盘")}
               pct={m ? percent(m.disk_used, m.disk_total) : null}
               foot={m ? pair(m.disk_used, m.disk_total) : bytes(node.disk_total)}
             />
             {showTf ? (
               <Meter
+                liveKey="traffic"
+                footKey="traffic-foot"
                 label={t("流量")}
                 pct={node.traffic_limit > 0 ? percent(monthUsage(node), node.traffic_limit) : null}
                 empty={t(FOREVER)}
@@ -335,6 +344,8 @@ export const NodeCard = memo(function NodeCard({ node, price, remarks, rates, pr
               />
             ) : (
               <Meter
+                liveKey="connections"
+                footKey="connections-foot"
                 label={t("连接")}
                 pct={null}
                 empty={m ? `${m.tcp} / ${m.udp}` : "—"}
@@ -346,19 +357,19 @@ export const NodeCard = memo(function NodeCard({ node, price, remarks, rates, pr
           <div className="grid grid-cols-2 gap-x-4 gap-y-2 border-t pt-4 text-xs">
             <span className="tnum inline-flex items-center gap-1.5">
               <InIcon className="size-3 text-muted-foreground" />
-              {m ? rate(m.net_rx) : "—"}
+              <span data-live="net-rx">{m ? rate(m.net_rx) : "—"}</span>
             </span>
             <span className="tnum inline-flex items-center gap-1.5">
               <OutIcon className="size-3 text-muted-foreground" />
-              {m ? rate(m.net_tx) : "—"}
+              <span data-live="net-tx">{m ? rate(m.net_tx) : "—"}</span>
             </span>
             <span className="tnum inline-flex items-center gap-1.5 text-muted-foreground">
               <InIcon className="size-3" />
-              {t("累计")} {bytes(node.total_rx)}
+              {t("累计")} <span data-live="total-rx">{bytes(node.total_rx)}</span>
             </span>
             <span className="tnum inline-flex items-center gap-1.5 text-muted-foreground">
               <OutIcon className="size-3" />
-              {t("累计")} {bytes(node.total_tx)}
+              {t("累计")} <span data-live="total-tx">{bytes(node.total_tx)}</span>
             </span>
           </div>
           {node.unlock && <UnlockStrip info={hydrated ? node.unlock : { ...node.unlock, at: 0 }} className="mt-2.5" />}

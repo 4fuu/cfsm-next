@@ -312,7 +312,10 @@ export type HubFrame =
   | { type: 'subscribed'; scope: string; ids?: string[]; count: number }
   | { type: 'pong'; ts: number }
   | { type: 'snapshot'; ts: number; servers: LiveServer[] }
-  | { type: 'tick'; ts: number; servers: LiveServer[] };
+  | { type: 'tick'; ts: number; servers: LiveServer[] }
+  | { type: 'batchUpdate'; ts: number; updates: Array<{ serverId: string; samples: Array<{ ts: number; data: Record<string, unknown> }> }> }
+  | { type: 'presence'; ts: number; servers: Array<{ id: string; online: boolean; lastSeenTs: number }> }
+  | { type: 'watch'; ts: number; serverId: string; active: boolean };
 
 export type ClientFrame =
   | { type: 'subscribe'; scope: 'all' }

@@ -5,6 +5,7 @@ import type { HistoryPoint } from '../src/shared/types.ts';
 import {
   HISTORY_POINT_CAPS,
   RAW_STEP_MS,
+  findGaps,
   planHistory,
   queryHistory,
 } from '../src/storage/tiers.ts';
@@ -32,7 +33,7 @@ const load: HistoryLoader = async (segment) => sourcePoints(segment);
 test('every selectable and legacy range chooses a tier and honours its point cap', async () => {
   const expected: Record<number, string> = {
     0.167: 'raw', 0.5: 'raw', 1: 'raw', 6: 'raw', 12: 'raw', 24: 'raw', 48: 'raw',
-    96: '5m', 168: '5m', 720: '5m', 2160: '5m', 8760: '5m', 43800: '1h',
+    96: '5m', 168: '5m', 720: '5m', 2160: '1h', 8760: '1h', 43800: '1h',
   };
   for (const range of HISTORY_RANGES) {
     const plan = planHistory({ id: 'server', hours: range.hours, now: NOW, availability: FULL_AVAILABILITY });
@@ -74,6 +75,14 @@ test('a hole in coverage is returned as a gap', async () => {
   assert.deepEqual(plan.gaps, [{ from: from + 2 * 3_600_000, to: from + 4 * 3_600_000 }]);
   const response = await queryHistory(plan, load);
   assert.deepEqual(response.gaps, plan.gaps);
+});
+
+test('raw gap detection tolerates the agent backoff and still finds real holes', () => {
+  const points = Array.from({ length: 13 }, (_, index) => ({ ts: index * RAW_STEP_MS }));
+  assert.deepEqual(findGaps(points, 0, 12 * RAW_STEP_MS, RAW_STEP_MS), []);
+  assert.deepEqual(findGaps(points.filter((_, index) => index < 3 || index > 11), 0, 12 * RAW_STEP_MS, RAW_STEP_MS), [
+    { from: 80_000, to: 120_000 },
+  ]);
 });
 
 test('raw downsampling keeps a spike instead of sampling every Nth point', async () => {

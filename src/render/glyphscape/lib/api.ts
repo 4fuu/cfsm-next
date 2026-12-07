@@ -238,7 +238,7 @@ export function useCfsmNodes({
   const [nodes, setNodes] = useState<Node[] | null>(initialNodes)
   /** A message key or the server's own text: render it through `t`. */
   const [error, setError] = useState<string | null>(null)
-  const [wsConnected, setWsConnected] = useState(Boolean(initialNodes))
+  const [wsConnected, setWsConnected] = useState(false)
   const [lastUpdateAt, setLastUpdateAt] = useState(() => initialNodes?.reduce((latest, node) => Math.max(latest, node.last_seen * 1000), 0) ?? 0)
 
   const serversRef = useRef<Server[]>(initialServers ?? initialNodes?.map((node) => node.cfsmServer) ?? [])

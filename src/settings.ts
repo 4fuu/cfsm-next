@@ -4,6 +4,7 @@ import type { SettingsValues } from './ingest.ts';
 export const SITE_FIELDS = [
   'auto_discovery', 'is_public', 'show_price', 'show_expire', 'show_tf', 'show_three_net_details',
   'wss_report_enabled', 'wss_report_hours', 'frontend_ws_timeout_minutes', 'long_history_points',
+  'history_retention_days', 'history_max_mb',
   'tg_notify', 'tg_bot_token', 'tg_chat_id', 'notification_timezone', 'notification_language',
   'expire_notification_time', 'notification_webhook_enabled', 'notification_webhook_url',
   'notification_webhook_method', 'notification_webhook_format', 'notification_webhook_headers',
@@ -20,6 +21,8 @@ export const APPEARANCE_FIELDS = [
   'csp_static', 'csp_api', 'display_mode', 'preferred_theme', 'default_language', 'theme_options',
 ] as const;
 
+export const DEFAULT_HISTORY_RETENTION_DAYS = 30;
+export const DEFAULT_HISTORY_MAX_MB = 500;
 export const DEFAULT_NOTIFICATION_WEBHOOK_BODY = '{\n  "title": "{{emoji}} {{event}}",\n  "content": "{{notification}}"\n}';
 export const DEFAULT_NOTIFICATION_TEMPLATE = '{{emoji}}【CF Server Monitor】{{event}}\n\n{{message}}\n\n{{time}}';
 
@@ -46,6 +49,8 @@ export const DEFAULT_SETTINGS: SettingsValues = {
   wss_report_hours: Array.from({ length: 24 }, (_, hour) => hour),
   frontend_ws_timeout_minutes: '0',
   long_history_points: '120',
+  history_retention_days: String(DEFAULT_HISTORY_RETENTION_DAYS),
+  history_max_mb: String(DEFAULT_HISTORY_MAX_MB),
   tg_notify: '0',
   tg_bot_token: '',
   tg_chat_id: '',
@@ -154,6 +159,8 @@ export function normalizeSettings(input: SettingsValues): SettingsValues {
   result.frontend_ws_timeout_minutes = String(boundedInt(result.frontend_ws_timeout_minutes, 0, 1440, 0));
   const points = Number(result.long_history_points);
   result.long_history_points = String([60, 120, 180, 240].includes(points) ? points : 120);
+  result.history_retention_days = String(boundedInt(result.history_retention_days, 1, 3_650, DEFAULT_HISTORY_RETENTION_DAYS));
+  result.history_max_mb = String(boundedInt(result.history_max_mb, 1, 10_240, DEFAULT_HISTORY_MAX_MB));
   result.tg_notify = String(boundedInt(result.tg_notify, 0, 30, 0));
   result.expire_reminder = String(boundedInt(result.expire_reminder, 0, 365, 0));
   result.expire_notification_time = String(boundedInt(result.expire_notification_time, 0, 23, 12));
@@ -174,7 +181,17 @@ export function normalizeSettings(input: SettingsValues): SettingsValues {
   return result;
 }
 
+const SETTINGS_CACHE_MS = 30_000;
+let settingsCache = new WeakMap<D1Database, { at: number; value: SettingsValues }>();
+
+export function invalidateSettingsCache(db?: D1Database): void {
+  if (db) settingsCache.delete(db);
+  else settingsCache = new WeakMap();
+}
+
 export async function loadSettings(db: D1Database): Promise<SettingsValues> {
+  const cached = settingsCache.get(db);
+  if (cached && Date.now() - cached.at < SETTINGS_CACHE_MS) return cached.value;
   const rows = await db.prepare('SELECT key, value FROM settings').all<{ key: string; value: string }>();
   const values: SettingsValues = {};
   for (const row of rows.results ?? []) {
@@ -185,7 +202,9 @@ export async function loadSettings(db: D1Database): Promise<SettingsValues> {
     const parsed = parseJson(row?.value);
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) Object.assign(values, parsed);
   }
-  return normalizeSettings(values);
+  const value = normalizeSettings(values);
+  settingsCache.set(db, { at: Date.now(), value });
+  return value;
 }
 
 export async function saveSiteOptions(db: D1Database, updates: SettingsValues): Promise<void> {
@@ -197,6 +216,7 @@ export async function saveSiteOptions(db: D1Database, updates: SettingsValues): 
   for (const field of SITE_FIELDS) site[field] = normalized[field];
   await db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
     .bind('site_options', JSON.stringify(site)).run();
+  invalidateSettingsCache(db);
 }
 
 export async function saveAppearanceOptions(db: D1Database, updates: SettingsValues): Promise<void> {
@@ -211,6 +231,7 @@ export async function saveAppearanceOptions(db: D1Database, updates: SettingsVal
   appearance.latency_window = normalized.latency_window;
   await db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
     .bind('appearance_options', JSON.stringify(appearance)).run();
+  invalidateSettingsCache(db);
 }
 
 export async function saveThemeOptions(db: D1Database, themeOptions: ThemeOptions): Promise<ThemeOptions> {

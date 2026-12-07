@@ -50,14 +50,16 @@ function wsUrl(base, path) {
   return url;
 }
 
+const markerFromSpeed = (speed) => Number(speed) - 1024;
+
 export async function runHub(rawOptions) {
   const options = { ...parseArgs([], false), ...rawOptions };
   const errors = [];
   const httpLatencies = [];
   const wsAckLatencies = [];
-  const tickLatencies = [];
+  const updateLatencies = [];
   const statusCodes = new Map();
-  const pendingTicks = new Map();
+  const pendingUpdates = new Map();
   const subscribers = [];
   const wsAgents = [];
   let marker = 0;
@@ -72,14 +74,19 @@ export async function runHub(rawOptions) {
       let frame;
       try { frame = JSON.parse(String(event.data)); } catch { return; }
       if (frame.type === 'subscribed' || frame.type === 'snapshot') subscriber.ready = true;
-      if (frame.type !== 'tick' || !Array.isArray(frame.servers)) return;
-      for (const server of frame.servers) {
-        const value = Number(server.net_in_speed);
-        const pending = pendingTicks.get(value);
-        if (!pending || pending.seen.has(index)) continue;
-        tickLatencies.push(performance.now() - pending.sentAt);
+      const record = (value) => {
+        const pending = pendingUpdates.get(value);
+        if (!pending || pending.seen.has(index)) return;
+        updateLatencies.push(performance.now() - pending.sentAt);
         pending.seen.add(index);
-        if (pending.seen.size === options.subscribers) pendingTicks.delete(value);
+        if (pending.seen.size === options.subscribers) pendingUpdates.delete(value);
+      };
+      if (frame.type === 'tick' && Array.isArray(frame.servers)) {
+        for (const server of frame.servers) record(markerFromSpeed(server.net_in_speed));
+      } else if (frame.type === 'batchUpdate' && Array.isArray(frame.updates)) {
+        for (const update of frame.updates) {
+          for (const sample of update.samples ?? []) record(markerFromSpeed(sample.data?.net_in_speed));
+        }
       }
     });
     socket.addEventListener('error', () => errors.push(`subscriber ${index + 1}: WebSocket error`));
@@ -133,7 +140,7 @@ export async function runHub(rawOptions) {
       let next = started;
       while (performance.now() < deadline) {
         const value = nextMarker();
-        pendingTicks.set(value, { sentAt: performance.now(), seen: new Set() });
+        pendingUpdates.set(value, { sentAt: performance.now(), seen: new Set() });
         reportsAttempted++;
         try {
           if (agent.transport === 'http') {
@@ -210,8 +217,8 @@ export async function runHub(rawOptions) {
       report_latency: summarize([...httpLatencies, ...wsAckLatencies]),
       http_report_latency: summarize(httpLatencies),
       websocket_ack_latency: summarize(wsAckLatencies),
-      browser_tick_latency: summarize(tickLatencies),
-      browser_tick_samples: tickLatencies.length,
+      browser_update_latency: summarize(updateLatencies),
+      browser_update_samples: updateLatencies.length,
       do_requests_per_report: counterResult.per_report?.do_requests ?? null,
       d1_statements_per_report: counterResult.per_report?.d1_statements ?? null,
       d1_rows_read_per_report: counterResult.per_report?.d1_rows_read ?? null,
@@ -239,7 +246,7 @@ async function main() {
     ['HTTP report latency', formatStats(report.http_report_latency)],
     ['WebSocket ack latency', formatStats(report.websocket_ack_latency)],
     ['Combined report latency', formatStats(report.report_latency)],
-    ['Browser tick latency', formatStats(report.browser_tick_latency)],
+    ['Browser update latency', formatStats(report.browser_update_latency)],
     ['DO requests / report', report.do_requests_per_report ?? 'not measured'],
     ['D1 statements / report', report.d1_statements_per_report ?? 'not measured'],
     ['D1 rows read / report', report.d1_rows_read_per_report ?? 'not measured'],
@@ -253,7 +260,7 @@ async function main() {
   if (report.reports_attempted === 0 || report.errors.length > 0) process.exitCode = 1;
 }
 
-main().catch((error) => {
+main().then(() => process.exit(process.exitCode ?? 0)).catch((error) => {
   console.error(error instanceof Error ? error.message : error);
-  process.exitCode = 1;
+  process.exit(1);
 });

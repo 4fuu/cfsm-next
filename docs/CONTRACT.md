@@ -1,7 +1,6 @@
 # cfsm-next — shared contract
 
-Every thread builds against this file. Do not reopen decisions here; if something is
-missing or wrong, say so in the report instead of changing it unilaterally.
+This file records the current wire, storage, and compatibility contract.
 
 ## What this is
 
@@ -14,9 +13,8 @@ opens instantly, costs almost nothing to run, and looks designed rather than til
 The user's three asks, in priority order:
 
 1. **Performance**: page-open speed, reporting cost, and running cost as low as the
-   platform allows. The user asked for "100x". Measured before numbers are in
-   `docs/BASELINE.md`; each thread reports its own after numbers against them. Do not
-   claim a multiplier that the measurements do not support.
+   platform allows. Current local measurements and their commands are in
+   `docs/PERF.md`; do not claim a multiplier that the measurements do not support.
 2. **Design**: fix the "everything tiled, nothing aligned" look. Follow
    `docs/DESIGN.md` (derived from [taste-skill](https://github.com/leonxlnx/taste-skill)).
 3. **History**: a real place for long history to live, with a defined retention tier per
@@ -29,8 +27,8 @@ The user's three asks, in priority order:
 |---|---|---|
 | Runtime | Cloudflare Workers, TypeScript, `wrangler` 4 | Same platform as before, no servers to run |
 | Ingest + realtime | One SQLite-backed Durable Object (`Hub`). Agent sockets use the standard WebSocket API so the object keeps its open state in memory; browser sockets use the Hibernation API | Live state and fan-out in one place; batching in memory removes the per-report durable write |
-| Raw history | D1, `sample_chunks`, one row per server per UTC hour | Queryable, bounded row writes and retention |
-| Long history | D1, monthly `rollup_chunks` rows | One storage product, bounded reads and retention; see `docs/HISTORY.md` |
+| Raw history | R2 chunk objects with D1 `sample_chunks` index rows, one row per server per UTC hour | Immutable bytes live in object storage; D1 keeps bounded metadata and retention |
+| Long history | R2 chunk objects with D1 `rollup_chunks` index rows | Same split for 5-minute and hourly chunks; see `docs/HISTORY.md` |
 | Frontend | The Glyphscape theme ported as it is (vendored at `src/render/glyphscape/`): its components, Tailwind classes and copy, rendered on the server with the data in the first response and hydrated with Preact (`preact/compat`) | The user chose this theme for its look and asked that it be kept, not reinterpreted; server rendering keeps the first paint fast |
 | Agent | Go 1.27, single static binary | Same language as the installed agent; portable |
 | Tests | `node --test` with TypeScript (Node 26 runs `.ts` natively) | No extra test framework |
@@ -42,22 +40,25 @@ Preact with `preact/compat`. React itself is allowed only where `preact/compat` 
 serve a piece of the theme, and the port reports it. The Worker and the history engine
 stay dependency-free.
 
-Node 26 is installed (`node --test` understands TypeScript). Go and Rust are not
-installed; the agent thread installs Go into `.amp/in/orb-backup/toolchains/`, outside
-the repository.
+Closed history chunks can be stored in R2 when a `HISTORY_BUCKET` binding is present.
+D1 remains the metadata/index and checkpoint layer, and remains the fallback when the
+binding is absent.
+
+Node 26 runs the TypeScript tests directly. The Go agent has its own module under
+`agent/`.
 
 ## Repository layout
 
 ```
 cfsm-next/
-  docs/            CONTRACT.md (this), DESIGN.md, HISTORY.md, BASELINE.md, API.md
+  docs/            CONTRACT.md (this), DESIGN.md, HISTORY.md, PERF.md
   src/
     index.ts       Worker entry: routing, static assets, HTML responses
     hub.ts         Hub Durable Object: agent sockets, live state, browser fan-out
     ingest.ts      sample validation, auth, per-server state update
     history.ts     history routes and the loader over src/storage
     storage/       history engine: chunk codec, rollup reducer, tier planner,
-                   D1 chunk writer and checkpoint, retention (owned by the history thread)
+                   D1 chunk writer and checkpoint, retention
     auth.ts        admin session, app password, turnstile
     settings.ts    site settings load/save, defaults
     notify.ts      offline / resource / expiry / test notifications
@@ -74,9 +75,9 @@ cfsm-next/
   wrangler.toml    example config; real deploy config comes from env at deploy time
 ```
 
-Each thread owns specific directories (see Ownership). Shared files that several threads
-must touch (`src/shared/types.ts`, `wrangler.toml`, `package.json`, `docs/API.md`) are
-edited additively only: add, never rename or remove an existing export or key.
+Shared wire and configuration files (`src/shared/types.ts`, `wrangler.toml`, and
+`package.json`) are edited additively: add, never rename or remove an existing export
+or key without a compatibility migration.
 
 ## Wire protocol
 
@@ -141,11 +142,16 @@ type HubFrame =
   | { type: 'subscribed'; scope: string; ids?: string[]; count: number }
   | { type: 'pong'; ts: number }
   | { type: 'snapshot'; ts: number; servers: LiveServer[] }        // once after subscribe
-  | { type: 'tick'; ts: number; servers: LiveServer[] }            // changed servers only
+  | { type: 'tick'; ts: number; servers: LiveServer[] }            // legacy changed servers
+  | { type: 'batchUpdate'; ts: number; updates: Array<{ serverId: string; samples: Array<{ ts: number; data: Record<string, unknown> }> }> }
+  | { type: 'presence'; ts: number; servers: Array<{ id: string; online: boolean; lastSeenTs: number }> }
+  | { type: 'watch'; ts: number; serverId: string; active: boolean } // sent to agents
 ```
 
 `LiveServer` is the per-server live state defined in `src/shared/types.ts`. `tick`
-carries only servers whose state changed since the previous tick to that client.
+remains for compatibility; current clients use coalesced `batchUpdate` frames and
+`presence` changes. `watch` tells an agent whether a browser is subscribed to its
+server.
 
 ### Browser → Worker HTTP
 
@@ -164,6 +170,9 @@ carries only servers whose state changed since the previous tick to that client.
 | `/admin/api` | POST | `{action, ...}` admin actions, same action names as the old project |
 | `/api/theme_options` | POST | save theme options (admin) |
 | `/healthz` | GET | `{ok:true}` |
+
+The Worker also calls the Hub's compact internal `/notify`, `/server`, and
+`/history/server` routes. They are not public browser endpoints.
 
 HTML responses set `Cache-Control: public, max-age=5, stale-while-revalidate=30` unless
 the page depends on the session (admin) or the site is private. JSON under `/api` is
@@ -190,13 +199,16 @@ D1 tables (names are fixed):
   `last_sample_ts INTEGER`, `last_seen_ts INTEGER`. `history_partition_id` is kept for
   import compatibility and is not used for routing.
 - `sample_chunks` — raw samples packed into one row per server per UTC hour:
-  `(server_id TEXT, chunk_ts INTEGER, n INTEGER, data BLOB, PRIMARY KEY (server_id,
-  chunk_ts)) WITHOUT ROWID`. `chunk_ts` is the hour start in ms. `data` holds fixed-width
-  little-endian sample records with a version byte at offset 0.
+  `(server_id TEXT, chunk_ts INTEGER, n INTEGER, data BLOB, r2_key TEXT, bytes INTEGER,
+  PRIMARY KEY (server_id, chunk_ts)) WITHOUT ROWID`. `chunk_ts` is the hour start in ms.
+  `data` holds fixed-width little-endian sample records with a version byte at offset 0;
+  when `r2_key` is set, the bytes live in R2 and `data` is empty. `bytes` is the chunk
+  length used by size retention.
 - `rollup_chunks` — rollup buckets packed into one row per server per resolution per UTC
   period: `(server_id TEXT, resolution TEXT, chunk_ts INTEGER, n INTEGER, data BLOB,
-  PRIMARY KEY (server_id, resolution, chunk_ts)) WITHOUT ROWID`. `resolution` is `5m`
-  or `1h`; `5m` uses one row per UTC day and `1h` uses one row per UTC month.
+  r2_key TEXT, bytes INTEGER, PRIMARY KEY (server_id, resolution, chunk_ts)) WITHOUT ROWID`.
+  `resolution` is `5m` or `1h`; `5m` uses one row per UTC day and `1h` uses one row per
+  UTC month. `r2_key` follows the same rule as `sample_chunks`.
 - `checkpoints` — the Hub's open state, one row per server, rewritten at most every 10
   minutes: `(server_id TEXT PRIMARY KEY, ts INTEGER, data BLOB) WITHOUT ROWID`. `data`
   holds the latest sample, the current hour's raw samples, the reducer states, the open
@@ -215,12 +227,17 @@ table, 50 queries per invocation on the free plan, 500 MB per database on the fr
 
 | Tier | Resolution | Where | Kept |
 |---|---|---|---|
-| Raw | as reported, at most one sample per 10 s | D1 `sample_chunks`, one row per server-hour | 48 hours |
-| 5-minute rollup | 300 s | D1 `rollup_chunks`, one row per server-day | 1 year |
-| 1-hour rollup | 3600 s | D1, one `rollup_chunks` row per server-month | 5 years |
+| Raw | as reported, at most one sample per 10 s | R2 object + D1 `sample_chunks` index row per server-hour | 48 hours |
+| 5-minute rollup | 300 s | R2 object + D1 `rollup_chunks` index row per server-day | 1 year |
+| 1-hour rollup | 3600 s | R2 object + D1 `rollup_chunks` index row per server-month | 5 years |
 
 The 1-minute rollup is computed in memory as the intermediate step between raw samples
 and the 5-minute bucket. It is not stored.
+
+Two global limits are configurable in the admin console: `history_retention_days`
+(default 30) and `history_max_mb` (default 500). A chunk is removed when it exceeds either
+its tier limit or the global age limit. When the summed chunk bytes exceed the global
+size limit, the oldest chunks across both tables are removed first.
 
 The detail page offers: 10 min, 30 min, 1 h, 6 h, 12 h, 24 h, 7 d, 30 d, 90 d, 1 y, 5 y.
 The old theme's `ALLOWED_HISTORY_HOURS` values (`0.167, 0.5, 1, 6, 12, 24, 48, 96, 168`)
@@ -234,10 +251,15 @@ must all still work.
   cost one durable write per report, which is the overhead this design removes. Browser
   sockets use `ctx.acceptWebSocket()`. The object is billed for duration while an agent
   is connected, as the old hub was.
-- No durable write on the report path. The Hub's alarm (every 30 s) calls the history
-  writer's `tick(now)`, which rewrites one `checkpoints` row per server at most every 10
-  minutes and writes a closed chunk row when an hour, day, or month closes.
+- No durable write on the report path. The Hub's alarm (every 5 min, only while work is
+  pending) calls the history writer's `tick(now)`, which rewrites a dirty server's
+  `checkpoints` row at most every 10 minutes and writes a closed chunk row when an hour,
+  day, or month closes.
 - A restart of the Hub loses at most the checkpoint interval (10 minutes) of samples.
+- The Hub sends `nextWssReportAfterMs` and `watch` frames. Schema 5–7 agents use the
+  hint to report every 2 seconds only while a browser subscribes to that server, and
+  fall back to the 60-second report cadence otherwise. A `watch` frame wakes a sleeping
+  agent immediately when a browser opens or closes.
 - A sample is rejected (`400`) only if the body is malformed, `id` is unknown, or the
   secret is wrong (`401`). Missing metric fields default as in the old project.
 - Offline detection: a server is offline when `now - last_seen_ts > max(5 min,
@@ -250,6 +272,8 @@ must all still work.
 - `/api/config`, `/api/servers`, `/api/server`, `/api/history/all`, `/api/ws`,
   `/admin/api` keep their old request and response shapes so the iOS Scriptable
   widgets and the old theme keep working.
+- Notification checks run every 5 minutes and return before reading servers or
+  calling the Hub when no notification rule is enabled.
 - The notification webhook keeps posting JSON with `title` and `content` (the Amp
   plugin `cfsm-notifier` depends on it).
 - Notification settings keys are unchanged: `notification_webhook_enabled`,
@@ -258,41 +282,6 @@ must all still work.
   `notification_webhook_headers`, `notification_template`, `notification_language`,
   `notification_timezone`, `resource_alert_rules`, `traffic_alert_threshold`,
   `expire_reminder`, `expire_notification_time`.
-
-## Code budget
-
-The user asked for at least half the code of the original, with the same features and the
-same requirements, and then lifted that cap for the frontend: the theme is ported as it
-is, and its size is not a target. The original is 69,856 lines of source: hub `src/`
-38,651, theme `src/` 18,949, agent Go 12,256.
-
-| Area | Owner | Cap |
-|---|---|---|
-| Worker, Hub, ingest, auth, settings, notify, admin, routes | backend | 6,000 |
-| History engine `src/storage/`, `src/history.ts`, `scripts/migrate.mjs` | history | 3,500 |
-| `src/render/` (the ported theme) | frontend | none |
-| `agent/` | agent | 6,000 |
-| `scripts/` | performance | 3,000 |
-| `test/`, excluding fixtures | all | 4,000 |
-
-Each thread except the frontend reports its count with
-`find <dirs> -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.mjs' -o -name '*.css' -o -name '*.go' -o -name '*.sh' \) | xargs wc -l | tail -1`.
-The frontend reports its count too, without a cap.
-
-## Frontend port ownership
-
-The port is split so several threads can work at once. A thread edits only the files in
-its row, plus nothing outside `src/render/`. `src/render/glyphscape/lib/live.ts`,
-`src/shared/types.ts`, `src/index.ts`, `package.json`, and the build config are shared:
-a change to one of them is reported, not made.
-
-| Area | Files |
-|---|---|
-| Shell and data | `App.tsx`, `main.tsx`, `index.css`, `lib/api.ts`, `lib/cfsm*.ts`, `lib/i18n.ts`, `lib/format.ts`, `lib/filter.ts`, `lib/routeType.ts`, `lib/unlock.ts`, `lib/siteLogo.ts`, `lib/cost.ts`, `lib/rates.ts`, `locales/*`, `components/Hero.tsx`, `Toolbar.tsx`, `NodeList.tsx`, `SettingsMenu.tsx`, `ThemeMenu.tsx`, `ChoiceMenu.tsx`, `AuthGates.tsx`, `Regions.tsx`, `EmptyState.tsx`, `Meter.tsx`, `Tip.tsx`, `RouteBadge.tsx`, `UnlockBadges.tsx`, `icons.tsx`, `components/ui/*`, `types/*`, the build config, the Worker wiring |
-| Detail page | `components/NodeDetail.tsx`, `components/detail/*` |
-| Admin console | `src/render/admin/*` |
-| Node cards | `components/NodeCard.tsx`, `NodeTable.tsx`, `CardPing.tsx`, `Flag.tsx`, `lib/osIcon.ts`, `lib/countries.ts`, `public/flags/`, `public/os-icons/` |
-| Globe, scenes, font | `components/Globe.tsx`, `Pond.tsx`, `Realm.tsx`, `SceneStage.tsx`, `lib/land.ts`, `lib/pond.ts`, `lib/realm.ts`, `lib/still.ts`, `lib/palette.ts`, `vendor/*`, `public/fonts/*`, `scripts/subset-font.mjs` |
 
 ## Conventions
 
@@ -305,9 +294,3 @@ a change to one of them is reported, not made.
 - Comments: only where the code cannot say why. No comment that restates the code.
 - Tests assert observable behavior through public functions and HTTP responses, not
   private helpers.
-
-## Reporting back
-
-Each thread reports with `send_thread_message` to thread
-`T-01a24b8f-931b-71df-91d2-78349b1c050c`: what was built, the validation actually run
-with its output, before/after measurements, decisions to vet, and anything blocked.

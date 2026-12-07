@@ -18,7 +18,7 @@ export function CompactPingGrid({ lines, hours, grid }: { lines: ProbeLine[]; ho
               <ProbeLabel line={line} grid={grid} />
             </span>
             <span aria-hidden className="min-w-0 flex-1 border-b border-dotted border-border/55" />
-            <span className={cn("tnum shrink-0 whitespace-nowrap", latencyTone(line.latest))}>
+            <span data-live={`ping-${line.key}`} className={cn("tnum shrink-0 whitespace-nowrap", latencyTone(line.latest))}>
               <LatestValue line={line} tight={grid} />
             </span>
           </div>

@@ -3,7 +3,7 @@ import { memo, type ReactNode } from "react"
 import { pct as formatPct } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
-type Props = { label: ReactNode; pct: number | null; foot: ReactNode; empty?: ReactNode; warn?: number }
+type Props = { label: ReactNode; pct: number | null; foot: ReactNode; empty?: ReactNode; warn?: number; liveKey?: string; footKey?: string }
 
 /** From here up a meter is drawn in the page's one colour: nearly full is the thing to notice. */
 const HOT = 90
@@ -16,7 +16,7 @@ const HOT = 90
  * Memoised on its plain props: of a card's four, only those whose figures
  * moved since the last push draw again.
  */
-export const Meter = memo(function Meter({ label, pct, foot, empty = "—", warn }: Props) {
+export const Meter = memo(function Meter({ label, pct, foot, empty = "—", warn, liveKey, footKey }: Props) {
   // null means the metric has no ceiling to fill, so the bar stays empty rather
   // than reporting 0%. What replaces the percentage depends on the reason:
   // unknown for a node with no metrics, ∞ for a plan with no limit. The bar stops
@@ -30,7 +30,7 @@ export const Meter = memo(function Meter({ label, pct, foot, empty = "—", warn
     <div className="min-w-0">
       <div className="flex items-baseline justify-between gap-2">
         <span className="truncate text-xs text-muted-foreground">{label}</span>
-        <span className={cn("tnum text-xs font-medium", hot && "text-hot", warned && "text-warn")}>
+        <span data-live={liveKey} className={cn("tnum text-xs font-medium", hot && "text-hot", warned && "text-warn")}>
           {pct === null ? empty : formatPct(pct < 10 ? pct.toFixed(1) : pct.toFixed(0))}
         </span>
       </div>
@@ -41,11 +41,12 @@ export const Meter = memo(function Meter({ label, pct, foot, empty = "—", warn
           track's own rounding clips the other end. */}
       <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-muted">
         <div
+          data-live-bar={liveKey}
           className={cn("h-full w-full rounded-full transition-transform duration-500", hot ? "bg-hot" : warned ? "bg-warn" : "bg-foreground")}
           style={{ transform: `translateX(${filled - 100}%)` }}
         />
       </div>
-      <div className="tnum mt-1.5 truncate text-xs text-muted-foreground">{foot}</div>
+      <div data-live={footKey} className="tnum mt-1.5 truncate text-xs text-muted-foreground">{foot}</div>
     </div>
   )
 })

@@ -3,6 +3,8 @@ import { isAbsolute, relative } from 'node:path'
 const sourcePath = (root, path) => (isAbsolute(path) ? relative(root, path) : path).replaceAll('\\', '/')
 
 export const DEFERRED_DYNAMIC_MODULES = new Set([
+  'src/render/globe-island.tsx',
+  'src/render/hydrate.tsx',
   'src/render/glyphscape/components/Globe.tsx',
   'src/render/glyphscape/components/SceneStage.tsx',
 ])

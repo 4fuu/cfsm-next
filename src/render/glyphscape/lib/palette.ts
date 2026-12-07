@@ -67,10 +67,17 @@ function crossFade(toggle: () => void): boolean {
 
 /** Switches the palette: blended over FADE when `animate`, otherwise at once. */
 export function applyPalette(dark: boolean, animate = false) {
+  const html = root()
   // Already there (the page following a change it has just made): nothing to do.
-  if (root().classList.contains("dark") === dark) return
+  if (html.classList.contains("dark") === dark) {
+    html.dataset.themeResolved = dark ? "dark" : "light"
+    return
+  }
   const blend = animate && !motionReduced().matches
-  const toggle = () => root().classList.toggle("dark", dark)
+  const toggle = () => {
+    html.classList.toggle("dark", dark)
+    html.dataset.themeResolved = dark ? "dark" : "light"
+  }
   // The snapshot fades on its own; the scenes then switch at once beneath it.
   if (blend && crossFade(toggle)) {
     syncSceneThemes(dark)

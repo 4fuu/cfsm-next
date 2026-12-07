@@ -230,7 +230,7 @@ export async function measurePage(rawOptions) {
       ['First server name', report.first_server_name ?? 'not measured'],
       ['Time to first server name', formatMs(report.first_server_name_ms)],
       ['Time to first data paint', formatMs(report.first_data_paint_ms)],
-      ['Hydration complete', formatMs(report.hydration_ms)],
+      ['Live bootstrap ready', formatMs(report.hydration_ms)],
       ['Fonts', `${report.font_files} files, ${formatBytes(report.font_compressed_bytes)}`],
     ];
     console.error(renderTable(['Metric', 'Value'], rows));

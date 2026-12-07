@@ -42,19 +42,23 @@ type Agent struct {
 	samples   sampleBuffer
 
 	lastCollect     time.Time
+	lastMedium      time.Time
 	lastFull        time.Time
 	lastWSReport    time.Time
+	nextWSReport    time.Time
 	lastPOSTAttempt time.Time
 	nextWSRetry     time.Time
 	wsConnected     bool
 	monthlyRX       uint64
 	monthlyTX       uint64
 
-	probeMu sync.RWMutex
-	probes  probe.Snapshot
-	ipv4    string
-	ipv6    string
-	wake    chan struct{}
+	probeMu   sync.RWMutex
+	probes    probe.Snapshot
+	ipv4      string
+	ipv6      string
+	wake      chan struct{}
+	watchWake chan struct{}
+	wsClosed  chan struct{}
 }
 
 type configPaths struct {
@@ -70,6 +74,9 @@ type reportBody struct {
 	CollectInterval   int              `json:"collect_interval"`
 	ReportInterval    int              `json:"report_interval"`
 	WSSReportInterval int              `json:"wss_report_interval,omitempty"`
+	ConfigSchema      string           `json:"config_schema,omitempty"`
+	ConfigMD5         string           `json:"config_md5,omitempty"`
+	AgentVersion      string           `json:"agent_version,omitempty"`
 	RXCorrection      *float64         `json:"rx_correction,omitempty"`
 	TXCorrection      *float64         `json:"tx_correction,omitempty"`
 }
@@ -103,7 +110,11 @@ func Run(ctx context.Context, options Options) error {
 		http:      report.NewHTTPClient(),
 		gate:      newRetryGate(options.Now),
 		wake:      make(chan struct{}, 1),
+		watchWake: make(chan struct{}, 1),
+		wsClosed:  make(chan struct{}, 1),
 	}
+	a.ws.SetWakeHandler(func() { signalWake(a.watchWake) })
+	a.ws.SetCloseHandler(func() { signalWake(a.wsClosed) })
 	defer a.ws.Close()
 	a.logger.Info("agent started", "version", a.version, "connection_mode", cfg.ConnectionMode)
 	go a.probeWorker(ctx)
@@ -120,6 +131,16 @@ func (a *Agent) loop(ctx context.Context) error {
 			a.logger.Info("agent stopped")
 			return nil
 		case <-a.wake:
+			a.tick(ctx)
+			resetTimer(timer, time.Second)
+		case <-a.watchWake:
+			a.nextWSReport = time.Time{}
+			a.tick(ctx)
+			resetTimer(timer, time.Second)
+		case <-a.wsClosed:
+			a.wsConnected = false
+			a.nextWSReport = time.Time{}
+			a.lastPOSTAttempt = time.Time{}
 			a.tick(ctx)
 			resetTimer(timer, time.Second)
 		case <-timer.C:
@@ -154,7 +175,7 @@ func (a *Agent) tick(ctx context.Context) {
 	reportInterval := time.Duration(cfg.ReportInterval) * time.Second
 	wssInterval := time.Duration(cfg.WSSReportInterval) * time.Second
 	postDue := a.lastPOSTAttempt.IsZero() || now.Sub(a.lastPOSTAttempt) >= reportInterval
-	wsDue := a.lastWSReport.IsZero() || now.Sub(a.lastWSReport) >= wssInterval
+	wsDue := a.lastWSReport.IsZero() || (!a.nextWSReport.IsZero() && !now.Before(a.nextWSReport)) || (a.nextWSReport.IsZero() && now.Sub(a.lastWSReport) >= wssInterval)
 	reportDue := postDue
 	if cfg.ConnectionMode == "auto" && a.wsConnected {
 		reportDue = wsDue
@@ -164,10 +185,15 @@ func (a *Agent) tick(ctx context.Context) {
 	if !reportDue && !sampleDue {
 		return
 	}
+	medium := reportDue && (a.lastMedium.IsZero() || now.Sub(a.lastMedium) >= 10*time.Second)
 	full := reportDue && (a.lastFull.IsZero() || now.Sub(a.lastFull) >= reportInterval)
-	m, networkOK := a.collector.Collect(now, cfg.Interface, full)
+	m, networkOK := a.collector.Collect(now, cfg.Interface, full || medium)
 	a.applyNetworkSnapshot(&m, cfg)
+	if medium {
+		a.lastMedium = now
+	}
 	if full {
+		a.lastMedium = now
 		if networkOK {
 			var err error
 			a.monthlyRX, a.monthlyTX, err = a.traffic.update(now, m.NetRX, m.NetTX, cfg.Interface, cfg.ResetDay)
@@ -218,6 +244,9 @@ func (a *Agent) buildBody(cfg config.Config, m metrics.Metrics, includeAuth bool
 		CollectInterval:   cfg.CollectInterval,
 		ReportInterval:    cfg.ReportInterval,
 		WSSReportInterval: cfg.WSSReportInterval,
+		ConfigSchema:      config.SchemaVersion,
+		ConfigMD5:         cfg.ConfigMD5,
+		AgentVersion:      a.version,
 		RXCorrection:      cfg.PendingRXCorrection,
 		TXCorrection:      cfg.PendingTXCorrection,
 	}
@@ -240,12 +269,17 @@ func (a *Agent) send(ctx context.Context, cfg config.Config, body []byte, prefer
 		if err == nil && result.StatusCode >= 200 && result.StatusCode < 300 {
 			a.wsConnected = true
 			a.nextWSRetry = time.Time{}
+			a.handleResult(cfg, result, m)
 			a.lastWSReport = now
 			a.lastPOSTAttempt = now
-			a.handleResult(cfg, result, m)
+			a.nextWSReport = now.Add(result.NextWSReportAfter)
+			if result.NextWSReportAfter <= 0 {
+				a.nextWSReport = now.Add(time.Duration(cfg.WSSReportInterval) * time.Second)
+			}
 			return
 		}
 		a.wsConnected = false
+		a.nextWSReport = time.Time{}
 		a.ws.Close()
 		if err == nil && report.IsAuthStatus(result.StatusCode) {
 			a.handleResult(cfg, result, m)
@@ -324,8 +358,10 @@ func (a *Agent) applyConfig(current config.Config, body []byte, md5Value string,
 	a.collector.ResetNetwork(next.Interface)
 	a.samples.clear()
 	a.lastCollect = time.Time{}
+	a.lastMedium = time.Time{}
 	a.lastFull = time.Time{}
 	a.lastWSReport = time.Time{}
+	a.nextWSReport = time.Time{}
 	a.lastPOSTAttempt = time.Time{}
 	a.nextWSRetry = time.Time{}
 	if next.ConnectionMode == "http" {
@@ -387,7 +423,7 @@ func (a *Agent) probeWorker(ctx context.Context) {
 			return
 		case now := <-timer.C:
 			a.runProbeRound(ctx, now, histories)
-			resetTimer(timer, 20*time.Second)
+			resetTimer(timer, 5*time.Second)
 		}
 	}
 }

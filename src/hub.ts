@@ -3,7 +3,7 @@ import { IngestError, describeAgentConfig, mergeSampleMetrics, normalizeMetrics,
 import type { ParsedReport, SettingsValues } from './ingest.ts';
 import { listServers, serverFromRow } from './history.ts';
 import type { StoredServer } from './history.ts';
-import { DEFAULT_SETTINGS, loadSettings } from './settings.ts';
+import { DEFAULT_SETTINGS, invalidateSettingsCache, loadSettings } from './settings.ts';
 import { createHistoryWriter, ensureHistorySchema } from './storage/api.ts';
 import type { HistoryWriter } from './storage/api.ts';
 import { withD1Counters } from './counters.ts';
@@ -31,22 +31,28 @@ interface AgentAttachment {
   schema?: number;
   md5?: string;
   agentVersion?: string;
+  watched?: boolean;
 }
 
 interface BrowserAttachment {
   kind: 'browser';
   scope: string;
   ids?: string[];
-  lastTickTs?: number;
 }
 
 type Attachment = AgentAttachment | BrowserAttachment;
 
 const ALARM_MS = 300_000;
+const HOUR_MS = 3_600_000;
 const SERVER_METADATA_FLUSH_MS = 3_600_000;
 
 function emptyState(server: StoredServer): LiveState {
   return { server, metrics: normalizeMetrics({}), agentVersion: '', lastUpdated: 0, lastSeenTs: server.last_seen_ts, latencyWindow: [], lossWindow: [], lastReport: null };
+}
+
+function stateOnline(state: LiveState): boolean {
+  const threshold = Math.max(5 * 60_000, 3 * state.server.report_interval * 1000);
+  return state.lastSeenTs > 0 && Date.now() - state.lastSeenTs <= threshold;
 }
 
 function latencyPoint(ts: number, metrics: LiveMetrics): LatencyPoint {
@@ -76,13 +82,18 @@ export class Hub extends DurableObject<Env> {
   private d1Counters: D1Counters;
   private durableObjectRequests = 0;
   private pendingServerTimes = new Map<string, { lastSampleTs: number; lastSeenTs: number }>();
+  private presenceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private pendingUpdates = new Map<string, Array<{ ts: number; data: Record<string, unknown> }>>();
+  private broadcastTimer: ReturnType<typeof setTimeout> | null = null;
+  private alarmScheduled = false;
+  private alarming = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const counted = withD1Counters(env.DB);
     this.countedDb = counted.db;
     this.d1Counters = counted.counters;
-    this.writer = createHistoryWriter({ DB: this.countedDb });
+    this.writer = createHistoryWriter({ DB: this.countedDb, HISTORY_BUCKET: this.env.HISTORY_BUCKET });
     this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS hub_servers (id TEXT PRIMARY KEY, data TEXT NOT NULL)');
     this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS hub_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   }
@@ -149,7 +160,20 @@ export class Hub extends DurableObject<Env> {
       this.settings = await loadSettings(this.countedDb);
       this.setMeta('settings', JSON.stringify(this.settings));
     }
-    if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + ALARM_MS);
+    this.alarmScheduled = await this.ctx.storage.getAlarm() !== null;
+    if (!this.alarmScheduled && !this.alarming) await this.ensureAlarm();
+  }
+
+  private nextAlarmDelay(now = Date.now()): number {
+    if (this.writer.hasPendingWork() || this.pendingServerTimes.size > 0) return ALARM_MS;
+    const nextHour = (Math.floor(now / HOUR_MS) + 1) * HOUR_MS;
+    return Math.max(1_000, nextHour - now + 1_000);
+  }
+
+  private async ensureAlarm(): Promise<void> {
+    if (this.alarmScheduled) return;
+    await this.ctx.storage.setAlarm(Date.now() + this.nextAlarmDelay());
+    this.alarmScheduled = true;
   }
 
   private async reload(): Promise<void> {
@@ -163,10 +187,24 @@ export class Hub extends DurableObject<Env> {
     }
     // A server deleted in the admin console must stop being written: the
     // history writer would otherwise keep its open samples and checkpoints.
-    for (const id of previous.keys()) if (!next.has(id)) this.writer.forget(id);
+    for (const id of previous.keys()) {
+      if (next.has(id)) continue;
+      this.writer.forget(id);
+      this.pendingUpdates.delete(id);
+      const timer = this.presenceTimers.get(id);
+      if (timer) clearTimeout(timer);
+      this.presenceTimers.delete(id);
+    }
     this.storeServers(servers);
     this.states = next;
+    invalidateSettingsCache(this.countedDb);
     this.settings = await loadSettings(this.countedDb);
+    this.writer.resetRetention();
+    const alarm = await this.ctx.storage.getAlarm();
+    if (alarm === null || alarm > Date.now() + ALARM_MS) {
+      await this.ctx.storage.setAlarm(Date.now() + ALARM_MS);
+      this.alarmScheduled = true;
+    }
     this.setMeta('settings', JSON.stringify(this.settings));
     this.loaded = true;
     await this.pushAgentConfigs();
@@ -190,7 +228,7 @@ export class Hub extends DurableObject<Env> {
       last_updated: state.lastUpdated,
       timestamp: state.server.timestamp,
       last_seen_ts: state.lastSeenTs,
-      is_online: state.lastSeenTs > 0 && Date.now() - state.lastSeenTs <= threshold,
+      is_online: stateOnline(state),
     };
   }
 
@@ -217,8 +255,24 @@ export class Hub extends DurableObject<Env> {
     try { ws.send(JSON.stringify(frame)); } catch { /* socket closed */ }
   }
 
-  private broadcastChanged(ids: string[]): void {
+  private broadcastChanged(ids: string[], updates?: Array<{ serverId: string; samples: Array<{ ts: number; data: Record<string, unknown> }> }>): void {
     if (ids.length === 0) return;
+    if (updates) {
+      for (const update of updates) {
+        const pending = this.pendingUpdates.get(update.serverId) ?? [];
+        pending.push(...update.samples);
+        this.pendingUpdates.set(update.serverId, pending);
+      }
+      if (!this.broadcastTimer) {
+        this.broadcastTimer = setTimeout(() => {
+          this.broadcastTimer = null;
+          this.flushPendingUpdates();
+        }, 50) as ReturnType<typeof setTimeout> & { unref?: () => void };
+        this.broadcastTimer.unref?.();
+      }
+      return;
+    }
+    this.flushPendingUpdates();
     const changed = new Set(ids);
     for (const ws of this.ctx.getWebSockets()) {
       const attachment = ws.deserializeAttachment() as Attachment | null;
@@ -226,8 +280,69 @@ export class Hub extends DurableObject<Env> {
       const selected = attachment.ids ? attachment.ids.filter(id => changed.has(id)) : ids;
       if (selected.length === 0) continue;
       this.send(ws, { type: 'tick', ts: Date.now(), servers: this.liveServers(selected) });
-      ws.serializeAttachment({ ...attachment, lastTickTs: Date.now() } satisfies BrowserAttachment);
     }
+  }
+
+  private flushPendingUpdates(): void {
+    if (this.broadcastTimer) clearTimeout(this.broadcastTimer);
+    this.broadcastTimer = null;
+    if (this.pendingUpdates.size === 0) return;
+    const updates = [...this.pendingUpdates].map(([serverId, samples]) => ({ serverId, samples }));
+    this.pendingUpdates.clear();
+    for (const ws of this.ctx.getWebSockets()) {
+      const attachment = ws.deserializeAttachment() as Attachment | null;
+      if (!attachment || attachment.kind !== 'browser') continue;
+      const selected = attachment.ids ? updates.filter(update => attachment.ids!.includes(update.serverId)) : updates;
+      if (selected.length > 0) this.send(ws, { type: 'batchUpdate', ts: Date.now(), updates: selected });
+    }
+  }
+
+  private broadcastPresence(serverId: string): void {
+    const state = this.states.get(serverId);
+    if (!state) return;
+    const frame = { type: 'presence' as const, ts: Date.now(), servers: [{ id: serverId, online: stateOnline(state), lastSeenTs: state.lastSeenTs }] };
+    for (const ws of this.ctx.getWebSockets()) {
+      const attachment = ws.deserializeAttachment() as Attachment | null;
+      if (!attachment || attachment.kind !== 'browser') continue;
+      if (attachment.ids && !attachment.ids.includes(serverId)) continue;
+      this.send(ws, frame);
+    }
+  }
+
+  private isServerWatched(serverId: string, exclude?: WebSocket): boolean {
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws === exclude) continue;
+      const attachment = ws.deserializeAttachment() as Attachment | null;
+      if (!attachment || attachment.kind !== 'browser') continue;
+      if (!attachment.ids || attachment.ids.includes(serverId)) return true;
+    }
+    return false;
+  }
+
+  private notifyAgentWatch(exclude?: WebSocket): void {
+    for (const [ws, attachment] of this.agentConnections) {
+      if (!attachment.authenticated || !attachment.serverId) continue;
+      const active = this.isServerWatched(attachment.serverId, exclude);
+      if (attachment.watched === active) continue;
+      this.agentConnections.set(ws, { ...attachment, watched: active });
+      this.send(ws, { type: 'watch', ts: Date.now(), serverId: attachment.serverId, active });
+    }
+  }
+
+  private armPresence(serverId: string): void {
+    const previous = this.presenceTimers.get(serverId);
+    if (previous) clearTimeout(previous);
+    this.presenceTimers.delete(serverId);
+    const state = this.states.get(serverId);
+    if (!state) return;
+    const threshold = Math.max(5 * 60_000, 3 * state.server.report_interval * 1000);
+    const timer = setTimeout(() => {
+      this.presenceTimers.delete(serverId);
+      const current = this.states.get(serverId);
+      if (current && !stateOnline(current)) this.broadcastPresence(serverId);
+    }, threshold + 1000) as ReturnType<typeof setTimeout> & { unref?: () => void };
+    timer.unref?.();
+    this.presenceTimers.set(serverId, timer);
   }
 
   private async ingest(report: ParsedReport): Promise<{ state: LiveState; correction: boolean }> {
@@ -253,7 +368,9 @@ export class Hub extends DurableObject<Env> {
       return { state, correction: true };
     }
 
-    this.writer.append(report.id, toWireSamples(report.samples));
+    const wireSamples = toWireSamples(report.samples);
+    this.writer.append(report.id, wireSamples);
+    await this.ensureAlarm();
     const now = Date.now();
     const latest = report.samples.at(-1);
     if (latest) {
@@ -276,10 +393,17 @@ export class Hub extends DurableObject<Env> {
       if (state.lossWindow.length > 120) state.lossWindow.splice(0, state.lossWindow.length - 120);
       state.lastReport = {
         reportTs: now,
-        samples: toWireSamples(report.samples.slice(-300)).map((sample) => ({ ts: sample.ts, data: sample.metrics as Record<string, unknown> })),
+        samples: wireSamples.slice(-300).map((sample) => ({ ts: sample.ts, data: sample.metrics as Record<string, unknown> })),
       };
       this.pendingServerTimes.set(report.id, { lastSampleTs: latest.ts, lastSeenTs: now });
-      this.broadcastChanged([report.id]);
+      this.broadcastChanged([report.id], [{
+        serverId: report.id,
+        samples: wireSamples.map((sample) => ({
+          ts: sample.ts,
+          data: { ...sample.metrics, last_updated: sample.ts, last_seen_ts: now, is_online: true } as Record<string, unknown>,
+        })),
+      }]);
+      this.armPresence(report.id);
     }
     return { state, correction: false };
   }
@@ -298,15 +422,22 @@ export class Hub extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
+    this.alarmScheduled = false;
+    this.alarming = true;
     try {
       await this.ensureLoaded();
       const now = Date.now();
-      await this.writer.tick(now);
+      await this.writer.tick(now, {
+        maxAgeDays: Number(this.settings.history_retention_days ?? 30),
+        maxBytes: Number(this.settings.history_max_mb ?? 500) * 1_048_576,
+      });
       await this.flushServerMetadata(now);
     } catch (error) {
       console.warn('[hub] alarm maintenance failed', error instanceof Error ? error.message : String(error));
     } finally {
-      await this.ctx.storage.setAlarm(Date.now() + ALARM_MS);
+      this.alarming = false;
+      await this.ctx.storage.setAlarm(Date.now() + this.nextAlarmDelay());
+      this.alarmScheduled = true;
     }
   }
 
@@ -328,17 +459,50 @@ export class Hub extends DurableObject<Env> {
       await this.ensureLoaded();
       return Response.json({ servers: this.liveServers(), latestReportUpdates: this.latestReportUpdates() }, { headers: { 'cache-control': 'no-store' } });
     }
+    if (url.pathname === '/notify') {
+      await this.ensureLoaded();
+      const servers = this.liveServers().map((server) => ({
+        id: server.id,
+        last_seen_ts: server.last_seen_ts,
+        cpu: server.cpu,
+        ram_used: server.ram_used,
+        ram_total: server.ram_total,
+        disk_used: server.disk_used,
+        disk_total: server.disk_total,
+        net_in_speed: server.net_in_speed,
+        net_out_speed: server.net_out_speed,
+        net_rx: server.net_rx,
+        net_tx: server.net_tx,
+        net_rx_monthly: server.net_rx_monthly,
+        net_tx_monthly: server.net_tx_monthly,
+        tcp_conn: server.tcp_conn,
+        udp_conn: server.udp_conn,
+      }));
+      return Response.json({ servers }, { headers: { 'cache-control': 'no-store' } });
+    }
+    if (url.pathname === '/server') {
+      await this.ensureLoaded();
+      const id = url.searchParams.get('id') ?? '';
+      const state = this.states.get(id);
+      if (!state) return Response.json({ error: 'Server not found', code: 404 }, { status: 404 });
+      return Response.json(this.liveServer(state), { headers: { 'cache-control': 'no-store' } });
+    }
     if (url.pathname === '/page') {
       await this.ensureLoaded();
       return Response.json({ servers: this.liveServers(), settings: this.settings }, { headers: { 'cache-control': 'no-store' } });
     }
-    if (url.pathname === '/open') {
+    if (url.pathname === '/open' || url.pathname === '/history/server') {
       await this.ensureLoaded();
       const id = url.searchParams.get('id') ?? '';
       const from = Number(url.searchParams.get('from'));
       const to = Number(url.searchParams.get('to'));
       if (!id || !Number.isFinite(from) || !Number.isFinite(to)) return Response.json({ error: 'Invalid range', code: 400 }, { status: 400 });
-      return Response.json({ points: this.writer.openPoints(id, from, to) }, { headers: { 'cache-control': 'no-store' } });
+      const points = this.writer.openPoints(id, from, to);
+      if (url.pathname === '/history/server') {
+        const state = this.states.get(id);
+        return Response.json({ points, server: state ? this.liveServer(state) : null }, { headers: { 'cache-control': 'no-store' } });
+      }
+      return Response.json({ points }, { headers: { 'cache-control': 'no-store' } });
     }
     if (url.pathname === '/stats') {
       await this.ensureLoaded();
@@ -355,6 +519,10 @@ export class Hub extends DurableObject<Env> {
       try {
         await this.ensureLoaded();
         const body = await request.json().catch(() => null);
+        if (isObject(body) && body.agent_version === undefined) {
+          const version = request.headers.get('X-Agent-Version');
+          if (version) body.agent_version = version;
+        }
         const report = parseReport(body, this.env.API_SECRET);
         const { state } = await this.ingest(report);
         return updateResponse(request, state.server, this.settings);
@@ -374,6 +542,7 @@ export class Hub extends DurableObject<Env> {
       const attachment: AgentAttachment = {
         kind: 'agent',
         authenticated: false,
+        agentVersion: request.headers.get('X-Agent-Version') ?? undefined,
         ...(schema !== undefined && Number.isInteger(schema) ? { schema } : {}),
         md5: url.searchParams.get('config_md5') ?? request.headers.get('X-Agent-Config-Md5') ?? undefined,
       };
@@ -385,8 +554,16 @@ export class Hub extends DurableObject<Env> {
         const data = event.data;
         if (current && (typeof data === 'string' || data instanceof ArrayBuffer)) void this.agentMessage(server, current, data);
       });
-      server.addEventListener('close', () => this.agentConnections.delete(server));
-      server.addEventListener('error', () => this.agentConnections.delete(server));
+      server.addEventListener('close', () => {
+        const attachment = this.agentConnections.get(server);
+        this.agentConnections.delete(server);
+        if (attachment?.serverId) this.armPresence(attachment.serverId);
+      });
+      server.addEventListener('error', () => {
+        const attachment = this.agentConnections.get(server);
+        this.agentConnections.delete(server);
+        if (attachment?.serverId) this.armPresence(attachment.serverId);
+      });
       this.send(server, { type: 'hello', ts: Date.now(), protocol: 'update' });
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -428,10 +605,11 @@ export class Hub extends DurableObject<Env> {
     }
     try {
       const report = parseReport(data, this.env.API_SECRET);
+      if (!report.agentVersion && attachment.agentVersion) report.agentVersion = attachment.agentVersion;
       const { state, correction } = await this.ingest(report);
       const schema = Number(data.config_schema ?? data.configSchema ?? data.schema_version ?? attachment.schema);
       const md5 = String(data.config_md5 ?? data.configMd5 ?? attachment.md5 ?? '');
-      const nextAttachment: AgentAttachment = { ...attachment, authenticated: true, serverId: report.id, agentVersion: report.agentVersion || attachment.agentVersion, ...(Number.isInteger(schema) ? { schema } : {}), md5 };
+      const nextAttachment: AgentAttachment = { ...attachment, authenticated: true, serverId: report.id, agentVersion: report.agentVersion || attachment.agentVersion, ...(Number.isInteger(schema) ? { schema } : {}), md5, watched: this.isServerWatched(report.id) };
       this.agentConnections.set(ws, nextAttachment);
       if (correction) {
         this.send(ws, { type: 'ack', ts: Date.now(), correction: true });
@@ -444,7 +622,7 @@ export class Hub extends DurableObject<Env> {
         // probes and machine facts) on the D1-write cadence, and fast frames
         // only while a browser is watching. As the previous Worker did.
         const reportIntervalMs = Math.max(60_000, state.server.report_interval * 1000);
-        const watching = this.ctx.getWebSockets().length > 0;
+        const watching = this.isServerWatched(state.server.id);
         this.send(ws, {
           type: 'ack', ts: Date.now(), persisted: true, nextD1WriteAfterMs: reportIntervalMs,
           nextWssReportAfterMs: watching ? Math.max(1_000, state.server.wss_report_interval * 1000) : reportIntervalMs,
@@ -480,6 +658,7 @@ export class Hub extends DurableObject<Env> {
       const servers = this.liveServers(ids);
       this.send(ws, { type: 'subscribed', scope, ...(ids ? { ids } : {}), count: servers.length });
       this.send(ws, { type: 'snapshot', ts: Date.now(), servers });
+      this.notifyAgentWatch();
     }
   }
 
@@ -490,12 +669,20 @@ export class Hub extends DurableObject<Env> {
   }
 
   override async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    const attachment = ws.deserializeAttachment() as Attachment | null;
+    const agent = this.agentConnections.get(ws);
     this.agentConnections.delete(ws);
+    if (agent?.serverId) this.armPresence(agent.serverId);
+    if (attachment?.kind === 'browser') this.notifyAgentWatch(ws);
     try { ws.close(code, reason); } catch { /* already closed */ }
   }
 
   override async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
+    const attachment = ws.deserializeAttachment() as Attachment | null;
+    const agent = this.agentConnections.get(ws);
     this.agentConnections.delete(ws);
+    if (agent?.serverId) this.armPresence(agent.serverId);
+    if (attachment?.kind === 'browser') this.notifyAgentWatch(ws);
     try { ws.close(1011, 'WebSocket error'); } catch { /* already closed */ }
   }
 }

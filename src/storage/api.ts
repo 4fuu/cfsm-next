@@ -7,18 +7,24 @@ import type { RollupBucket } from './rollup.ts';
 import { planHistory, queryHistory as queryPlannedHistory } from './tiers.ts';
 import type { Span, TierSegment } from './tiers.ts';
 import { HistoryWriter as ChunkHistoryWriter, sampleHistoryPoint } from './writer.ts';
+import type { TickOptions } from './writer.ts';
+import { getHistoryChunk } from './r2.ts';
 
 export interface HistoryEnv {
   DB: D1Database;
+  HISTORY_BUCKET?: R2Bucket;
 }
 
 export interface HistoryWriter {
   restore(): Promise<void>;
   append(serverId: string, samples: Sample[]): void;
-  tick(now: number): Promise<void>;
+  tick(now: number, options?: TickOptions): Promise<void>;
   openPoints(serverId: string, from: number, to: number): HistoryPoint[];
   latest(serverId: string): StoredSample | null;
   latestStored(serverId: string): Promise<StoredSample | null>;
+  hasPendingWork(): boolean;
+  retentionDue(now: number): boolean;
+  resetRetention(): void;
   forget(serverId: string): void;
 }
 
@@ -31,9 +37,9 @@ export function createHistoryWriter(env: HistoryEnv): HistoryWriter {
     append(serverId, samples) {
       engine.appendInMemory(serverId, samples);
     },
-    async tick(now) {
+    async tick(now, options) {
       try {
-        await engine.tick(now);
+        await engine.tick(now, options);
       } catch (error) {
         console.error('[history] tick failed', error);
       }
@@ -46,6 +52,15 @@ export function createHistoryWriter(env: HistoryEnv): HistoryWriter {
     },
     async latestStored(serverId) {
       return engine.latestStored(serverId);
+    },
+    hasPendingWork() {
+      return engine.hasPendingWork();
+    },
+    retentionDue(now) {
+      return engine.retentionDue(now);
+    },
+    resetRetention() {
+      engine.resetRetention();
     },
     forget(serverId) {
       engine.forget(serverId);
@@ -97,6 +112,17 @@ function mergePoints(...groups: ReadonlyArray<readonly HistoryPoint[]>): History
   return [...points.values()].sort((a, b) => a.ts - b.ts);
 }
 
+interface ChunkRow {
+  data: ArrayBuffer;
+  r2_key: string | null;
+}
+
+async function chunkData(env: HistoryEnv, row: ChunkRow): Promise<Uint8Array | ArrayBuffer> {
+  if (!row.r2_key) return row.data;
+  if (!env.HISTORY_BUCKET) throw new Error('History chunk references R2 but HISTORY_BUCKET is not configured');
+  return getHistoryChunk(env.HISTORY_BUCKET, row.r2_key);
+}
+
 async function chunkSpan(db: D1Database, table: 'sample_chunks' | 'rollup_chunks', id: string, resolution?: '5m' | '1h'): Promise<Span | undefined> {
   try {
     const where = resolution ? 'server_id = ? AND resolution = ?' : 'server_id = ?';
@@ -117,27 +143,30 @@ async function chunkSpan(db: D1Database, table: 'sample_chunks' | 'rollup_chunks
 
 async function loadRaw(env: HistoryEnv, id: string, segment: TierSegment, open: HistoryPoint[], checkpoint: CheckpointOpen, now: number): Promise<HistoryPoint[]> {
   const firstHour = Math.floor(segment.from / HOUR_MS) * HOUR_MS;
-  const rows = await env.DB.prepare('SELECT data FROM sample_chunks WHERE server_id = ? AND chunk_ts >= ? AND chunk_ts <= ? ORDER BY chunk_ts')
-    .bind(id, firstHour, segment.to).all<{ data: ArrayBuffer }>();
-  const stored = rows.results.flatMap((row) => decodeChunk('samples', row.data).map(sampleFromRecord).map(sampleHistoryPoint));
+  const rows = await env.DB.prepare('SELECT data, r2_key FROM sample_chunks WHERE server_id = ? AND chunk_ts >= ? AND chunk_ts <= ? ORDER BY chunk_ts')
+    .bind(id, firstHour, segment.to).all<ChunkRow>();
+  const chunks = await Promise.all(rows.results.map((row) => chunkData(env, row)));
+  const stored = chunks.flatMap((data) => decodeChunk('samples', data).map(sampleFromRecord).map(sampleHistoryPoint));
   const currentHour = Math.floor(now / HOUR_MS) * HOUR_MS;
   const live = open.filter((point) => point.ts >= currentHour && point.ts >= segment.from && point.ts <= segment.to);
   return mergePoints(stored, checkpoint.raw, live);
 }
 
 async function loadFiveMinute(env: HistoryEnv, id: string, segment: TierSegment, open: HistoryPoint[], checkpoint: CheckpointOpen, now: number): Promise<HistoryPoint[]> {
-  const rows = await env.DB.prepare("SELECT data FROM rollup_chunks WHERE server_id = ? AND resolution = '5m' AND chunk_ts >= ? AND chunk_ts <= ? ORDER BY chunk_ts")
-    .bind(id, utcDayStart(segment.from), segment.to).all<{ data: ArrayBuffer }>();
-  const stored = rows.results.flatMap((row) => decodeRollupChunk(row.data));
+  const rows = await env.DB.prepare("SELECT data, r2_key FROM rollup_chunks WHERE server_id = ? AND resolution = '5m' AND chunk_ts >= ? AND chunk_ts <= ? ORDER BY chunk_ts")
+    .bind(id, utcDayStart(segment.from), segment.to).all<ChunkRow>();
+  const chunks = await Promise.all(rows.results.map((row) => chunkData(env, row)));
+  const stored = chunks.flatMap((data) => decodeRollupChunk(data));
   const currentHour = Math.floor(now / HOUR_MS) * HOUR_MS;
   const live = open.filter((point) => point.ts >= currentHour && point.ts >= segment.from && point.ts <= segment.to);
   return mergePoints(stored, checkpoint.fiveMinute, downsample(checkpoint.raw, 300_000), downsample(live, 300_000));
 }
 
 async function loadHourly(env: HistoryEnv, id: string, segment: TierSegment, open: HistoryPoint[], checkpoint: CheckpointOpen, now: number): Promise<HistoryPoint[]> {
-  const rows = await env.DB.prepare("SELECT data FROM rollup_chunks WHERE server_id = ? AND resolution = '1h' AND chunk_ts >= ? AND chunk_ts <= ? ORDER BY chunk_ts")
-    .bind(id, utcMonthStart(segment.from), utcMonthStart(segment.to)).all<{ data: ArrayBuffer }>();
-  const stored = rows.results.flatMap((row) => decodeRollupChunk(row.data));
+  const rows = await env.DB.prepare("SELECT data, r2_key FROM rollup_chunks WHERE server_id = ? AND resolution = '1h' AND chunk_ts >= ? AND chunk_ts <= ? ORDER BY chunk_ts")
+    .bind(id, utcMonthStart(segment.from), utcMonthStart(segment.to)).all<ChunkRow>();
+  const chunks = await Promise.all(rows.results.map((row) => chunkData(env, row)));
+  const stored = chunks.flatMap((data) => decodeRollupChunk(data));
   const currentHour = Math.floor(now / HOUR_MS) * HOUR_MS;
   const live = open.filter((point) => point.ts >= currentHour && point.ts >= segment.from && point.ts <= segment.to);
   return mergePoints(stored, checkpoint.hourly, downsample(checkpoint.raw, HOUR_MS), downsample(live, HOUR_MS));
@@ -175,6 +204,20 @@ export async function queryHistory(env: HistoryEnv, query: HistoryQuery): Promis
   });
 }
 
+const schemaPromises = new WeakMap<D1Database, Promise<void>>();
+
+export function ensureHistorySchemaOnce(db: D1Database): Promise<void> {
+  let pending = schemaPromises.get(db);
+  if (!pending) {
+    pending = createHistorySchema(db).catch((error) => {
+      schemaPromises.delete(db);
+      throw error;
+    });
+    schemaPromises.set(db, pending);
+  }
+  return pending;
+}
+
 export async function ensureHistorySchema(db: D1Database): Promise<void> {
-  await createHistorySchema(db);
+  await ensureHistorySchemaOnce(db);
 }

@@ -17,7 +17,7 @@ test('retention jobs delete bounded D1 chunk rows', () => {
   assert.equal(plan.d1.length, 3);
   assert.ok(plan.d1.every((statement) => statement.params.length <= 100));
   assert.ok(plan.d1.every((statement) => statement.sql.includes('LIMIT ?')));
-  assert.deepEqual(plan.d1[2]!.params, ['1h', Date.UTC(2021, 11, 1), 500]);
+  assert.deepEqual(plan.d1[2]!.params, ['1h', NOW - 30 * 86_400_000, 500]);
 });
 
 test('hourly retention removes months older than five years and keeps newer months', () => {
@@ -26,9 +26,24 @@ test('hourly retention removes months older than five years and keeps newer mont
   const insert = db.prepare("INSERT INTO rollup_chunks (server_id, resolution, chunk_ts, n, data) VALUES (?, '1h', ?, 1, ?)");
   const data = encodeRollupChunk([bucket(Date.UTC(2021, 10, 1))]);
   for (const month of [Date.UTC(2021, 10, 1), Date.UTC(2021, 11, 1), Date.UTC(2026, 0, 1)]) insert.run('server', month, data);
-  for (const statement of planRetention({ now: NOW }).d1) db.prepare(statement.sql).run(...statement.params);
+  for (const statement of planRetention({ now: NOW, maxAgeDays: 3_650 }).d1) db.prepare(statement.sql).run(...statement.params);
   const rows = db.prepare("SELECT chunk_ts FROM rollup_chunks WHERE resolution = '1h' ORDER BY chunk_ts").all() as Array<{ chunk_ts: number }>;
   assert.deepEqual(rows.map((row) => row.chunk_ts), [Date.UTC(2021, 11, 1), Date.UTC(2026, 0, 1)]);
+  db.close();
+});
+
+test('the configured age limit removes old chunks before the tier limit', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(HISTORY_SCHEMA_SQL);
+  const insert = db.prepare("INSERT INTO rollup_chunks (server_id, resolution, chunk_ts, n, data) VALUES (?, '5m', ?, 1, ?)");
+  const data = encodeRollupChunk([bucket(NOW - 31 * 86_400_000)]);
+  const oldTs = NOW - 31 * 86_400_000;
+  const recentTs = NOW - 29 * 86_400_000;
+  insert.run('server', oldTs, data);
+  insert.run('server', recentTs, data);
+  for (const statement of planRetention({ now: NOW, maxAgeDays: 30 }).d1) db.prepare(statement.sql).run(...statement.params);
+  const rows = db.prepare("SELECT chunk_ts FROM rollup_chunks WHERE resolution = '5m'").all() as Array<{ chunk_ts: number }>;
+  assert.deepEqual(rows.map((row) => row.chunk_ts), [recentTs]);
   db.close();
 });
 

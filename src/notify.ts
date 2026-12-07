@@ -148,7 +148,7 @@ function parseSetting<T>(raw: string | null, fallback: T): T {
 async function hubServers(env: Env): Promise<Map<string, LiveServer>> {
   try {
     const id = env.HUB.idFromName('global');
-    const response = await env.HUB.get(id).fetch(new Request('https://hub/state'));
+    const response = await env.HUB.get(id).fetch(new Request('https://hub/notify'));
     if (!response.ok) return new Map();
     const data = await response.json<{ servers: LiveServer[] }>();
     return new Map(data.servers.map(server => [server.id, server]));
@@ -311,8 +311,14 @@ export async function checkExpiryNotifications(env: Env, settings: SettingsValue
 
 export async function runNotificationChecks(env: Env, now = Date.now()): Promise<void> {
   const settings = await loadSettings(env.DB);
+  const offlineEnabled = Number(settings.tg_notify || 0) > 0;
+  const resourceEnabled = Array.isArray(settings.resource_alert_rules) && settings.resource_alert_rules.length > 0;
+  const expiryEnabled = Number(settings.expire_reminder || 0) > 0;
+  const trafficEnabled = Number(settings.traffic_alert_threshold || 0) > 0 || await hasTrafficAlertTargets(env.DB);
+  if (!offlineEnabled && !resourceEnabled && !expiryEnabled && !trafficEnabled) return;
+
   const servers = await listServers(env.DB);
-  const live = await hubServers(env);
+  const live = offlineEnabled || resourceEnabled || trafficEnabled ? await hubServers(env) : new Map<string, LiveServer>();
   const checks = [
     () => checkOfflineNotifications(env, settings, servers, live, now),
     () => checkResourceNotifications(env, settings, servers, live, now),
@@ -322,6 +328,21 @@ export async function runNotificationChecks(env: Env, now = Date.now()): Promise
   for (const check of checks) {
     try { await check(); } catch (error) { console.warn('[notify] check failed', error instanceof Error ? error.message : String(error)); }
   }
+  try { await cleanupWebhookEvents(env.DB, now); } catch (error) { console.warn('[notify] webhook cleanup failed', error instanceof Error ? error.message : String(error)); }
+}
+
+async function hasTrafficAlertTargets(db: D1Database): Promise<boolean> {
+  const row = await db.prepare('SELECT 1 AS present FROM servers WHERE traffic_alert_percent IS NOT NULL LIMIT 1').first<{ present: number }>();
+  return Boolean(row);
+}
+
+async function cleanupWebhookEvents(db: D1Database, now: number): Promise<void> {
+  const row = await db.prepare('SELECT value FROM settings WHERE key = ?').bind('webhook_events_cleanup_at').first<{ value: string }>();
+  const last = Number(row?.value ?? 0);
+  if (now - last < 24 * 3_600_000) return;
+  await db.prepare('DELETE FROM webhook_events WHERE created_at < ?').bind(now - 7 * 24 * 3_600_000).run();
+  await db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .bind('webhook_events_cleanup_at', String(now)).run();
 }
 
 export async function sendTestNotification(settings: SettingsValues, env: Env): Promise<string | null> {

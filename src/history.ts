@@ -1,4 +1,4 @@
-import { queryHistory } from './storage/api.ts';
+import { ensureHistorySchemaOnce, queryHistory } from './storage/api.ts';
 import type { HistoryEnv, HistoryQuery } from './storage/api.ts';
 import type { HistoryResponse, ServerMeta } from './shared/types.ts';
 
@@ -89,5 +89,6 @@ export async function getServer(db: D1Database, id: string): Promise<StoredServe
 }
 
 export async function loadHistory(env: HistoryEnv, query: HistoryQuery): Promise<HistoryResponse> {
+  await ensureHistorySchemaOnce(env.DB);
   return queryHistory(env, query);
 }

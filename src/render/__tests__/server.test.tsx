@@ -39,8 +39,8 @@ describe('server-rendered status page', () => {
     const root = renderedRoot(html)
     for (const server of FIXTURE_SERVERS) expect(root).toContain(server.name)
     expect(root.match(/data-node=/g) ?? []).toHaveLength(FIXTURE_SERVERS.length)
-    expect(root).toMatch(/9\.3<span[^>]*>MB\/s/)
-    expect(root).toMatch(/7\.3<span[^>]*>MB\/s/)
+    expect(root).toMatch(/9\.3(?:<\/span>)?<span[^>]*>MB\/s/)
+    expect(root).toMatch(/7\.3(?:<\/span>)?<span[^>]*>MB\/s/)
     expect(root).toContain('sm:grid-cols-3 xl:grid-cols-3')
     expect(root).not.toContain('h-72')
   })
@@ -99,6 +99,22 @@ describe('server-rendered status page', () => {
   it('preloads the existing subset face and prevents fallback metric collapse', async () => {
     const html = await renderStatusPage({ config, servers: [], now: Date.now(), lang: 'zh', route: { id: null, tab: 'resources' }, css: '' })
     expect(html).toContain('href="/fonts/geist-mono-subset.woff2" as="font"')
+  })
+
+  it('resolves the first-paint theme from the site default and exposes globe mount data', async () => {
+    const html = await renderStatusPage({
+      config: { ...config, theme_options: { ...config.theme_options, color_mode: 'dark' } },
+      servers: FIXTURE_SERVERS,
+      now: Date.now(),
+      lang: 'zh',
+      route: { id: null, tab: 'resources' },
+      css: '',
+    })
+    expect(html).toContain('data-theme="dark"')
+    expect(html).toContain('c=r.dataset.theme||"auto"')
+    expect(html).not.toContain('glyphscape:mode')
+    expect(html).toContain('id="globe-root"')
+    expect(html).toContain('data-markers="[{&quot;code&quot;:&quot;US&quot;')
   })
 
   it('server-renders detail charts and every history range', async () => {

@@ -59,6 +59,30 @@ func TestRoundHasHardDeadline(t *testing.T) {
 	}
 }
 
+func TestResolveCachesDNS(t *testing.T) {
+	original := lookupIPAddr
+	t.Cleanup(func() { lookupIPAddr = original })
+	calls := 0
+	lookupIPAddr = func(context.Context, string) ([]net.IPAddr, error) {
+		calls++
+		return []net.IPAddr{{IP: net.ParseIP("192.0.2.1")}}, nil
+	}
+	dnsCache.Lock()
+	dnsCache.entries = make(map[string]dnsCacheEntry)
+	dnsCache.Unlock()
+	first, err := resolve(context.Background(), "probe.example", "")
+	if err != nil || first.IP.String() != "192.0.2.1" {
+		t.Fatalf("first resolve = %+v, %v", first, err)
+	}
+	second, err := resolve(context.Background(), "probe.example", "")
+	if err != nil || second.IP.String() != "192.0.2.1" {
+		t.Fatalf("second resolve = %+v, %v", second, err)
+	}
+	if calls != 1 {
+		t.Fatalf("DNS lookups = %d, want 1", calls)
+	}
+}
+
 func TestHistoryMedianAndLoss(t *testing.T) {
 	var history History
 	now := time.Unix(1000, 0)

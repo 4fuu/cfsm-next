@@ -3,13 +3,42 @@ import assert from 'node:assert/strict';
 import { constantTimeEqual, hashPassword, md5Hex, verifyPassword } from '../src/crypto.ts';
 import { buildAgentConfig, normalizeMetrics, parseReport, toWireSamples, updateResponse } from '../src/ingest.ts';
 import { generateToken, verifyToken } from '../src/auth.ts';
-import { sendNotification } from '../src/notify.ts';
+import { runNotificationChecks, sendNotification } from '../src/notify.ts';
 import { normalizedPageUrl } from '../src/cache.ts';
-import { DEFAULT_SETTINGS } from '../src/settings.ts';
+import { DEFAULT_SETTINGS, normalizeSettings } from '../src/settings.ts';
 import { FIXTURE_SERVERS } from './fixtures.ts';
 
 test('page cache keys collapse language parameters', () => {
   assert.equal(normalizedPageUrl('https://example.test/?lang=en&b=2&a=1'), normalizedPageUrl('https://example.test/?language=zh&a=1&b=2'));
+  assert.equal(normalizedPageUrl('https://example.test/s/node?tab=latency&hours=1&utm_source=x'), 'https://example.test/s/node?tab=latency&hours=1');
+});
+
+test('idle notification cron skips server and Hub reads', async () => {
+  const queries: string[] = [];
+  const db = {
+    prepare(sql: string) {
+      queries.push(sql);
+      const statement = {
+        bind() { return statement; },
+        async all() { return { results: sql.includes('FROM settings') ? [{ key: 'site_options', value: '{}' }] : [] }; },
+        async first() { return null; },
+        async run() { return { success: true }; },
+      };
+      return statement;
+    },
+    async batch() {},
+  } as unknown as D1Database;
+  const env = {
+    DB: db,
+    HUB: {
+      idFromName() { throw new Error('idle cron must not resolve the Hub'); },
+      get() { throw new Error('idle cron must not call the Hub'); },
+    },
+  } as unknown as Parameters<typeof runNotificationChecks>[0];
+  await runNotificationChecks(env, Date.now());
+  assert.equal(queries.length, 2);
+  assert.match(queries[0]!, /FROM settings/);
+  assert.match(queries[1]!, /traffic_alert_percent/);
 });
 
 test('MD5 matches the standard known vector', async () => {
@@ -43,7 +72,7 @@ test('agent config response echoes schema, returns MD5, then 204 on match', asyn
   const descriptor = await buildAgentConfig(server, DEFAULT_SETTINGS, 5);
   const params = new URLSearchParams(descriptor.body);
   assert.equal(params.get('schema_version'), '5');
-  assert.equal(params.get('collect_interval'), '2');
+  assert.equal(params.get('collect_interval'), '10');
   assert.equal(params.get('report_interval'), '60');
   assert.equal(params.get('wss_report_interval'), '2');
   assert.equal(params.get('connection_mode'), 'auto');
@@ -58,9 +87,11 @@ test('agent config response echoes schema, returns MD5, then 204 on match', asyn
   assert.equal(typeof descriptor.payload.reset_day, 'number');
   assert.equal(typeof descriptor.payload.schema_version, 'number');
   assert.equal(typeof descriptor.payload.wss_report_interval, 'number');
-  assert.equal(descriptor.payload.collect_interval, 2);
+  assert.equal(descriptor.payload.collect_interval, 10);
   assert.equal(descriptor.payload.schema_version, 5);
   assert.equal(descriptor.payload.custom_ct, params.get('custom_ct'));
+  const explicit = await buildAgentConfig({ ...server, collect_interval: 5 }, DEFAULT_SETTINGS, 5);
+  assert.equal(new URLSearchParams(explicit.body).get('collect_interval'), '5');
 
   const first = await updateResponse(new Request('https://example.test/update', { headers: { 'X-Agent-Config-Schema': '5', 'X-Agent-Config-Md5': 'none' } }), server, DEFAULT_SETTINGS);
   assert.equal(first.status, 200);
@@ -108,6 +139,15 @@ test('custom webhook posts JSON with title and content', async () => {
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('history retention settings default to 30 days and 500 MB and reject invalid values', () => {
+  assert.equal(DEFAULT_SETTINGS.history_retention_days, '30');
+  assert.equal(DEFAULT_SETTINGS.history_max_mb, '500');
+  assert.equal(normalizeSettings({ history_retention_days: '45', history_max_mb: '750' }).history_retention_days, '45');
+  assert.equal(normalizeSettings({ history_retention_days: '45', history_max_mb: '750' }).history_max_mb, '750');
+  assert.equal(normalizeSettings({ history_retention_days: '0', history_max_mb: '-1' }).history_retention_days, '30');
+  assert.equal(normalizeSettings({ history_retention_days: '0', history_max_mb: '-1' }).history_max_mb, '500');
 });
 
 test('password hashes and signed session tokens verify', async () => {

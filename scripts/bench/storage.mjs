@@ -116,9 +116,9 @@ const hourlyBytesPerDay = Math.round(hourlyRetainedBytes / 365);
 const fixedWrites = SERVERS.length * 24 + SERVERS.length + hourlyWritesPerDay;
 const monthCloseWrites = SERVERS.length * 24 + SERVERS.length * 2;
 
-console.log('Storage bench — 6 servers, 60 s reporting, D1-only chunk rows');
+console.log('Storage bench — 6 servers, 60 s reporting, D1 index rows and chunk bytes');
 console.log('');
-console.log('| Tier | D1 rows written/day | Bytes written/day |');
+console.log('| Tier | D1 index rows written/day | Chunk bytes written/day |');
 console.log('|---|---:|---:|');
 console.log(`| Raw | ${SERVERS.length * 24} | ${rawHours.reduce((sum, bytes) => sum + bytes.length, 0).toLocaleString('en-US')} |`);
 console.log(`| 5-minute | ${SERVERS.length} | ${(fiveMinuteDay.length * SERVERS.length).toLocaleString('en-US')} |`);
@@ -131,15 +131,15 @@ for (const [label, minutes] of [['10 min', 10], ['30 min', 30], ['60 min', 60]])
   console.log(`| ${label} | ${checkpoints.toLocaleString('en-US')} | ${(checkpoints + fixedWrites).toFixed(2)} | ${checkpoints + monthCloseWrites} | ${minutes} min |`);
 }
 console.log('');
-console.log('D1 statements per 30 s tick, all servers: at most 7 (limit 50).');
+console.log('D1 statements per 5 min tick, all servers: at most 7 (limit 50).');
 console.log('');
-console.log('| Retained tier | Rows | Measured bytes |');
+console.log('| Retained tier | D1 index rows | Chunk bytes |');
 console.log('|---|---:|---:|');
 console.log(`| Raw, 48 h | 288 rows | ${(rawHours[0].length * 288).toLocaleString('en-US')} |`);
 console.log(`| 5-minute, 1 y | 2,190 rows | ${(fiveMinuteDay.length * 2_190).toLocaleString('en-US')} |`);
 console.log(`| 1-hour, 5 y | ${hourlyChunkRows.toLocaleString('en-US')} rows | ${hourlyRetainedBytes.toLocaleString('en-US')} |`);
 console.log(`| Checkpoints | ${SERVERS.length} rows | ${(checkpointBytes * SERVERS.length).toLocaleString('en-US')} checkpoint payload |`);
-console.log(`| D1 SQLite total | 2,844 rows | ${d1RetainedBytes.toLocaleString('en-US')} bytes (${(d1RetainedBytes / 1_048_576).toFixed(2)} MiB) |`);
+console.log(`| D1 fallback SQLite total | 2,844 rows | ${d1RetainedBytes.toLocaleString('en-US')} bytes (${(d1RetainedBytes / 1_048_576).toFixed(2)} MiB) |`);
 console.log('');
 console.log('| Query | Source rows read | Source buckets decoded | Output step | Output points |');
 console.log('|---|---:|---:|---:|---:|');
@@ -147,7 +147,7 @@ for (const [label, hours, resolution, sourceRows, sourceBuckets] of [
   ['1 h', 1, 'raw', 2, 60],
   ['24 h', 24, 'raw', 25, 1_440],
   ['30 d', 720, '5m', 31, 8_640],
-  ['1 y', 8_760, '5m', 366, 105_120],
+  ['1 y', 8_760, '1h', 13, 8_760],
   ['5 y', 43_800, '1h', hourlyRowsRead, 43_800],
 ]) {
   const step = chooseBucketStep(resolution, hours);

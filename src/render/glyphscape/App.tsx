@@ -1,4 +1,4 @@
-import { lazy, startTransition, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
+import { lazy, startTransition, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { flushSync } from "react-dom"
 import { maxProbeLines, PingConfig, usePingRanks } from "@/components/CardPing"
 import { EmptyState } from "@/components/EmptyState"
@@ -30,6 +30,7 @@ import { isSortKey, narrow, NO_FILTERS, type Filters } from "@/lib/filter"
 import { seenAt } from "@/lib/format"
 import { useRates } from "@/lib/rates"
 import { resolveCustomSiteLogo, syncDocumentFavicon } from "@/lib/siteLogo"
+import { resolveTheme } from "@/lib/theme"
 import { cn } from "@/lib/utils"
 import type { SiteConfig } from "@/types/cfsm"
 
@@ -246,30 +247,20 @@ function useNodeRoute(initial?: { id: string | null; tab: DetailTab }) {
 const DARK_MEDIA = mediaQuery("(prefers-color-scheme: dark)")
 
 function useTheme(mode: Config["color_mode"] | null) {
-  const [saved, setSaved] = useState<string | null>(null)
-  const [remembered, setRemembered] = useState<string | null>(null)
-  const system = useSyncExternalStore(
-    (notify) => {
-      DARK_MEDIA.addEventListener("change", notify)
-      return () => DARK_MEDIA.removeEventListener("change", notify)
-    },
-    () => DARK_MEDIA.matches,
-    () => false,
-  )
-  const site = mode ?? remembered
-  const dark = saved ? saved === "dark" : site === "dark" || (site !== "light" && system)
+  const [saved, setSaved] = useState<string | null>(() => stored("theme"))
+  const [system, setSystem] = useState(() => DARK_MEDIA.matches)
+  const dark = resolveTheme(mode, saved, system)
 
   useEffect(() => {
-    setSaved(stored("theme"))
-    setRemembered(stored("glyphscape:mode"))
+    const sync = () => setSystem(DARK_MEDIA.matches)
+    sync()
+    DARK_MEDIA.addEventListener("change", sync)
+    return () => DARK_MEDIA.removeEventListener("change", sync)
   }, [])
   useEffect(() => {
     if (document.documentElement.classList.contains("dark") === dark) return
     void import("@/lib/palette").then(({ applyPalette }) => applyPalette(dark))
   }, [dark])
-  useEffect(() => {
-    if (mode) store("glyphscape:mode", mode)
-  }, [mode])
 
   const choice: ThemeChoice = saved === "light" || saved === "dark" ? saved : "auto"
   return [
@@ -285,7 +276,7 @@ function useTheme(mode: Config["color_mode"] | null) {
           // ignore
         }
       }
-      const nextDark = value ? value === "dark" : site === "dark" || (site !== "light" && system)
+      const nextDark = resolveTheme(mode, value, system)
       if (nextDark === dark) return setSaved(value)
       void import("@/lib/palette").then(({ transitionPalette }) =>
         transitionPalette(nextDark, at, () => flushSync(() => setSaved(value))),
