@@ -52,6 +52,10 @@ to gaps, not to anything the theme already decides.
 - **No caption or explanatory text under a chart or a visual.**
 - **Live data updates in place**: numbers change with fixed widths, charts redraw in
   place, nothing reflows when a tick arrives.
+- **Type**: English prose is set in the bundled Geist Sans; figures, code and the pond
+  stay in Geist Mono. Both faces ship subset to Latin, and the Latin face is preloaded
+  and fetched only for documents that are not Chinese, so English never falls through
+  to a system or emoji font, whose space glyph can be several times wider.
 - **Every state looks finished**: live, one node offline, empty fleet, private-site
   login, wrong password, session expired, error.
 

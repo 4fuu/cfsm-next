@@ -97,10 +97,13 @@ describe('server-rendered status page', () => {
     expect(html).toContain('"locale":{"1 年":"1 year"')
   })
 
-  it('preloads the existing subset face and prevents fallback metric collapse', async () => {
-    const html = await renderStatusPage({ config, servers: [], now: Date.now(), lang: 'zh', route: { id: null, tab: 'resources' }, css: '' })
-    expect(html).toContain('href="/fonts/geist-mono-subset.woff2" as="font"')
-    expect(html).toContain('rel="modulepreload" href="/assets/app.js"')
+  it('preloads only the subset faces the locale needs', async () => {
+    const zh = await renderStatusPage({ config, servers: [], now: Date.now(), lang: 'zh', route: { id: null, tab: 'resources' }, css: '' })
+    expect(zh).toContain('href="/fonts/geist-mono-subset.woff2" as="font"')
+    expect(zh).not.toContain('geist-sans-subset.woff2')
+    const en = await renderStatusPage({ config, servers: [], now: Date.now(), lang: 'en', route: { id: null, tab: 'resources' }, css: '' })
+    expect(en).toContain('href="/fonts/geist-sans-subset.woff2" as="font"')
+    expect(en).toContain('rel="modulepreload" href="/assets/app.js"')
   })
 
   it('resolves the first-paint theme from the site default and exposes globe mount data', async () => {
