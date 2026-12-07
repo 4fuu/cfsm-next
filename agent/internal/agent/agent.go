@@ -310,7 +310,7 @@ func (a *Agent) send(ctx context.Context, cfg config.Config, body []byte, prefer
 		if err != nil {
 			a.logger.Warn("websocket unavailable; falling back to POST", "error", err)
 		} else {
-			a.logger.Warn("websocket report failed; falling back to POST", "status", result.StatusCode)
+			a.logger.Warn("websocket report failed; falling back to POST", "status", result.StatusCode, "response", strings.TrimSpace(string(result.Body)))
 		}
 	}
 	if preferWS {
