@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+
+GO_VERSION="1.27.4"
+started=0
+
+step() {
+  if [ "$started" -ne 0 ]; then
+    printf '    finished in %ss\n' "$((SECONDS - started))"
+  fi
+  printf '\n==> %s\n' "$*"
+  started=$SECONDS
+}
+
+step "Checking Node.js"
+if ! command -v node >/dev/null 2>&1; then
+  echo "node is required but was not found on PATH" >&2
+  exit 1
+fi
+node_major="$(node -p 'process.versions.node.split(".")[0]')"
+if [ "$node_major" -lt 22 ]; then
+  echo "Node.js 22 or newer is required; found $(node -v)" >&2
+  exit 1
+fi
+echo "    node $(node -v), npm $(npm -v)"
+
+step "Installing npm dependencies"
+if [ ! -d node_modules ] || [ package-lock.json -nt node_modules/.package-lock.json ]; then
+  npm ci --prefer-offline --no-audit --no-fund
+else
+  echo "    node_modules matches package-lock.json"
+fi
+
+step "Installing Go ${GO_VERSION}"
+go_is_current=false
+if command -v go >/dev/null 2>&1 && [ "$(go version | awk '{print $3}')" = "go${GO_VERSION}" ]; then
+  go_is_current=true
+elif [ -x /usr/local/go/bin/go ] && [ "$(/usr/local/go/bin/go version | awk '{print $3}')" = "go${GO_VERSION}" ]; then
+  go_is_current=true
+fi
+
+if [ "$go_is_current" = false ]; then
+  case "$(uname -m)" in
+    x86_64) go_arch=amd64; go_sha256=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840 ;;
+    aarch64|arm64) go_arch=arm64; go_sha256=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92 ;;
+    *) echo "unsupported architecture for Go: $(uname -m)" >&2; exit 1 ;;
+  esac
+
+  archive="$(mktemp -d)/go.tar.gz"
+  trap 'rm -rf "$(dirname "$archive")"' EXIT
+  curl -fsSL --compressed -o "$archive" "https://go.dev/dl/go${GO_VERSION}.linux-${go_arch}.tar.gz"
+  echo "${go_sha256}  ${archive}" | sha256sum -c -
+
+  if [ -w /usr/local ] && [ -w /usr/local/bin ]; then
+    rm -rf /usr/local/go
+    tar -C /usr/local -xzf "$archive"
+  else
+    sudo rm -rf /usr/local/go
+    sudo tar -C /usr/local -xzf "$archive"
+  fi
+  rm -rf "$(dirname "$archive")"
+  trap - EXIT
+else
+  echo "    Go ${GO_VERSION} already installed"
+fi
+
+if [ -x /usr/local/go/bin/go ]; then
+  if [ -w /usr/local/bin ]; then
+    ln -sf /usr/local/go/bin/go /usr/local/bin/go
+    ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt
+  else
+    sudo ln -sf /usr/local/go/bin/go /usr/local/bin/go
+    sudo ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt
+  fi
+fi
+echo "    $(go version)"
+
+step "Building the Worker and assets"
+npm run build
+
+step "Applying the local D1 schema"
+npx --no-install wrangler d1 execute cfsm-next-db --local --file scripts/schema.sql
+
+step "Setup complete"
+echo "    npm test / npm run typecheck / (cd agent && go test ./...) are ready to run"
