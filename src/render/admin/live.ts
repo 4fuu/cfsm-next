@@ -18,12 +18,20 @@ export function useLiveServers(enabled: boolean, initial: LiveServer[]): LiveSer
     let stopped = false
     let attempt = 0
 
+    // A console left in a background tab must not keep every agent at the fast reporting cadence.
+    const sendActivity = () => {
+      if (socket?.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: 'activity', active: document.visibilityState !== 'hidden' }))
+      }
+    }
+
     const connect = () => {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
       socket = new WebSocket(`${protocol}//${window.location.host}/api/ws`)
       socket.addEventListener('open', () => {
         attempt = 0
         socket?.send(JSON.stringify({ type: 'subscribe', scope: 'all' }))
+        sendActivity()
       })
       socket.addEventListener('message', event => {
         let frame: HubFrame
@@ -82,9 +90,11 @@ export function useLiveServers(enabled: boolean, initial: LiveServer[]): LiveSer
       })
     }
 
+    document.addEventListener('visibilitychange', sendActivity)
     connect()
     return () => {
       stopped = true
+      document.removeEventListener('visibilitychange', sendActivity)
       if (retry) clearTimeout(retry)
       socket?.close()
     }
