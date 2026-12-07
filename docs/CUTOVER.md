@@ -114,3 +114,42 @@ Worker, write it into each agent's `SECRET=` config, restart the agents, and con
 every server reports again. The coordinating thread can do this on the user's approval;
 it touches the live Worker and all six servers. Until then the current value stays in
 use. The new Worker must not be deployed with the exposed value.
+
+## Cutover record — 2026-12-06 to 2026-12-07
+
+Performed by the coordinating thread. The steps above were followed, with these
+deviations and findings.
+
+1. **R2 was not available.** The account has R2 disabled and the token cannot
+   enable it, so the 1-hour history tier moved into D1 before the deploy
+   (`docs/HISTORY.md`).
+2. **Import.** `wrangler d1 execute --file` rejects statements above about
+   100 KB and the D1 query API stores a hex string as TEXT, so the import used
+   the query API with each blob sent as a byte array. The history tables were
+   created from `HISTORY_SCHEMA_SQL` before the import, because the Hub creates
+   them lazily.
+3. **Agents do not follow the domain by themselves.** Their WebSocket to
+   `wss://status.4fwu.com/update` stays on the Worker it was opened to. Each
+   agent had to be restarted once after the domain moved. A rollback has the
+   same consequence.
+4. **The agent protocol must match the previous Worker.** The ack needs `ua`,
+   numeric values in `payload`, `persisted: true`, and the report interval for
+   `nextD1WriteAfterMs` and, when no browser is watching, for
+   `nextWssReportAfterMs`. A report's own `metrics` object must be applied
+   together with its `samples`.
+5. **Durable Object code updates are deferred.** A running Hub keeps its old
+   code for up to 300 s after a deploy, so a fix to the Hub takes effect about
+   five minutes after deployment and resets the Hub once.
+6. **Secret rotation.** The reporting secret was rotated after the cutover: new
+   value in each agent's config, in the Worker's `API_SECRET`, and in the Amp
+   secret `CFSM_API_SECRET` (personal and project scope). The old Worker's
+   `API_SECRET` was left unchanged, so a rollback would need it updated too.
+
+Verification on the live domain after the cutover: 5 of 5 servers online with
+machine facts, disk, traffic and latency; history at 1 h, 24 h, 30 d and 1 y
+with the tier labelled; `/api/servers` field-for-field compatible with the old
+response; admin login with the secret masked in the install command; a test
+notification delivered; no horizontal overflow at 390 px.
+
+The page budget after the cutover is in `docs/PERF.md`: transfer and JS are
+above the section 8 limits and there are 3 long tasks against a limit of 2.

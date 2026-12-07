@@ -139,6 +139,38 @@ Live values are medians of six sequential cold runs; ranges show the observed mi
 
 The live transfer figure excludes three cross-origin response bodies that did not expose an encoded size through Resource Timing. The true live total is therefore higher than 245.33 KB.
 
+## After numbers
+
+Measured on 2026-12-07 against the live deployment after the cutover, one cold
+run at 1440×900, DPR 2, with `node scripts/bench/page.mjs https://status.4fwu.com/`
+and `node scripts/bench/budget.mjs --input <that report>`. The before column is
+the live median from the table above.
+
+| Metric | Before | After | Section 8 limit | Status |
+|---|---:|---:|---:|---|
+| Compressed transfer | 245.33 KB | 102.29 KB | ≤ 90 KB | over by 12.29 KB |
+| All JS compressed | 199.99 KB | 62.73 KB | ≤ 50 KB | over by 12.73 KB |
+| CSS compressed | 13.32 KB | 0 KB (inlined in the document) | ≤ 15 KB | pass |
+| Font bytes compressed | 23.13 KB | 15.91 KB | ≤ 40 KB | pass |
+| Data-chain requests before data | 3 | 1 | ≤ 1 | pass |
+| All requests started before data | 20 | 5 | — | — |
+| DOM nodes | 1,146 | 1,127 | — | — |
+| First contentful paint | 604 ms | 712 ms | — | — |
+| Largest contentful paint | 1,256 ms | 712 ms | — | — |
+| Cumulative layout shift | 0.1738 | 0 | < 0.05 | pass |
+| Long tasks on load | 7.5 tasks, 606 ms | 3 tasks, 316 ms | ≤ 2 | over by 1 |
+| Time to first server name | 1,082.10 ms | 503.1 ms | — | — |
+| Time to first data paint | 1,131.20 ms | 527 ms | — | — |
+
+The static gate on the build reports 59.56 KB of dashboard JS and 87.76 KB of
+dashboard transfer; the browser sees more because the page also fetches the
+chunks the static graph lists as deferred once the scene starts, and because
+the document carries the state and the stylesheet inline.
+
+Ingest and storage were not re-measured on the live Worker after the cutover.
+The design numbers remain those in `docs/HISTORY.md` (about 1,014 D1 rows per
+day for six servers at 60 s) and `docs/BASELINE.md` for the old project.
+
 ### Ingest and Hub
 
 | Metric | Before | Measured | Reason |
