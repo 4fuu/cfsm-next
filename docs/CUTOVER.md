@@ -140,7 +140,11 @@ deviations and findings.
 5. **Durable Object code updates are deferred.** A running Hub keeps its old
    code for up to 300 s after a deploy, so a fix to the Hub takes effect about
    five minutes after deployment and resets the Hub once.
-6. **Secret rotation.** The reporting secret was rotated after the cutover: new
+6. **Old resources deleted.** On the user's instruction the old Worker and the
+   old D1 database were deleted on 2026-12-07, after the rotation. About one hour
+   of reports that the agents sent to the old Worker between the domain move and
+   their restart is therefore not in the new history.
+7. **Secret rotation.** The reporting secret was rotated after the cutover: new
    value in each agent's config, in the Worker's `API_SECRET`, and in the Amp
    secret `CFSM_API_SECRET` (personal and project scope). The old Worker's
    `API_SECRET` was left unchanged, so a rollback would need it updated too.

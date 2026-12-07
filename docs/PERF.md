@@ -167,9 +167,20 @@ dashboard transfer; the browser sees more because the page also fetches the
 chunks the static graph lists as deferred once the scene starts, and because
 the document carries the state and the stylesheet inline.
 
-Ingest and storage were not re-measured on the live Worker after the cutover.
-The design numbers remain those in `docs/HISTORY.md` (about 1,014 D1 rows per
-day for six servers at 60 s) and `docs/BASELINE.md` for the old project.
+Ingest and storage were measured on the live Worker on 2026-12-07, after the
+cutover, from the same machine as the baseline.
+
+| Metric | Old project | New project | Note |
+|---|---:|---:|---|
+| `POST /update`, 200 reports, p50 | 50.38 ms | 57.6–58.2 ms | 927-byte payload; the report is forwarded to the Hub and the reply waits for it |
+| `POST /update`, p95 / p99 | 71.10 / 91.58 ms | 77.0–83.2 / 92.3–98.0 ms | |
+| WebSocket frame to ack, p50 / p95 / p99 | not measured | 40.9 / 43.7 / 45.5 ms | 201 frames; about 40 ms is the round trip from the measuring machine |
+| D1 rows written per day | 6,025 on 2026-12-06 (3,649 in `BASELINE.md`) | about 960 | checkpoint writes measured at 718 per day, plus 120 raw chunks, 120 server flushes, 5 rollups |
+| D1 rows read per day | 133,270 on 2026-12-06 | about 10,000 | the per-minute notification check reads 7 rows; 1,720 rows were read in the first 1.6 h of 2026-12-07 including the cutover tests |
+| Durable Object requests per day | 551 on 2026-12-06 | about 1,870 | 13 requests in a 602 s window; the per-minute notification check reads live state from the Hub |
+| Worker requests per day | 2,889 on 2026-12-06 | about 2,300 | 16 requests in the same window, 10 of them one-off fallback reports after a Hub reset |
+| Worker and Hub CPU | not measured | 504 ms in 602 s | 29 events |
+| Database size | 2.99 MB | 37.9 MB | 48 h of raw samples at up to one per 2 s while a browser was open; the 5-minute tier is 0.5 MB |
 
 ### Ingest and Hub
 
