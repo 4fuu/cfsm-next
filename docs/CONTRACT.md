@@ -146,21 +146,27 @@ type HubFrame =
   | { type: 'tick'; ts: number; servers: LiveServer[] }            // legacy changed servers
   | { type: 'batchUpdate'; ts: number; updates: Array<{ serverId: string; samples: Array<{ ts: number; data: Record<string, unknown> }> }> }
   | { type: 'presence'; ts: number; servers: Array<{ id: string; online: boolean; lastSeenTs: number }> }
-  | { type: 'watch'; ts: number; serverId: string; active: boolean; tier?: 'active' | 'hidden' | 'none' } // sent to agents
+  | { type: 'watch'; ts: number; serverId: string; active: boolean; tier?: 'active' | 'hidden' | 'none'; nextWssReportAt?: number; serverTime?: number } // sent to agents
+  | { type: 'report_now'; ts: number; serverId: string }           // sent to agents
 ```
 
-The Hub chooses the agent reporting interval and sends it as `nextWssReportAfterMs` in
-each acknowledgement. The agent treats that value as authoritative and keeps a local
+The Hub chooses the agent reporting interval and sends the next report time in each
+acknowledgement, as the absolute server timestamp `nextWssReportAt` and as the equivalent
+`nextWssReportAfterMs`. The agent treats that time as authoritative and keeps a local
 sample buffer for batch reports. Agent `{type:'ping', ts}` frames receive
 `{type:'pong', ts}`; the 30-second heartbeat is independent of the reporting cadence.
 Detail pages, `/api/server`, and `/api/history*` require an authenticated admin session
 even when the dashboard is public. A single-server WebSocket subscription uses
 `/api/ws?subscribe=<server-id>` and requires the same session.
 
+A server with `is_hidden` set reaches only the browser sockets whose upgrade request the
+Worker marked as an authenticated viewer. An anonymous socket cannot subscribe to that
+server, receive its snapshot, updates or presence, or speed up its agent's reporting.
+
 `LiveServer` is the per-server live state defined in `src/shared/types.ts`. `tick`
 remains for compatibility; current clients use coalesced `batchUpdate` frames and
-`presence` changes. `watch` tells an agent whether a browser is subscribed to its
-server.
+`presence` changes. `watch` tells an agent which reporting tier applies to its server
+and when its next report is due.
 
 ### Browser → Worker HTTP
 
@@ -255,23 +261,26 @@ must all still work.
 ## Ingest rules
 
 - The Hub holds the live state for every server in memory, so a browser snapshot never
-  touches D1. Agent sockets use the standard WebSocket API (`server.accept()`), not the
-  Hibernation API: an object that hibernates loses its memory, and rebuilding it would
-  cost one durable write per report, which is the overhead this design removes. Browser
-  sockets use `ctx.acceptWebSocket()`. The object is billed for duration while an agent
-  is connected, as the old hub was.
+  touches D1. Agent and browser sockets both use the Hibernation API
+  (`ctx.acceptWebSocket()`), and each socket's session lives in its attachment. A Hub
+  that was evicted restores its servers and checkpoints on the next agent report, or on
+  a browser's `subscribe` or `activity` frame, before it answers.
 - No durable write on the report path. The Hub's alarm (every 5 min, only while work is
   pending) calls the history writer's `tick(now)`, which rewrites a dirty server's
   `checkpoints` row at most every 10 minutes and writes a closed chunk row when an hour,
   day, or month closes.
 - A restart of the Hub loses at most the checkpoint interval (10 minutes) of samples.
-- The Hub sends `nextWssReportAfterMs` and `watch` frames. Schema 5–7 agents use the
-  hint to report every 2 seconds only while a browser subscribes to that server, and
-  fall back to the 60-second report cadence otherwise. A `watch` frame wakes a sleeping
-  agent immediately when a browser opens or closes.
+- The Hub sets each agent's cadence from the browsers watching its server: every
+  `wss_report_interval` (2 seconds by default) while one is visible, every 30 seconds
+  while they are all hidden tabs, and every 5 minutes with none. Every acknowledgement
+  and `watch` frame carries the next report as the absolute server timestamp
+  `nextWssReportAt`, on a grid shared by all servers and shifted by half the agent's
+  measured latency, so that the reports of one slot are batched into one
+  `batchUpdate` per browser. A `report_now` frame asks for one immediate report; the
+  Hub sends it when a browser subscribes or becomes visible.
 - A sample is rejected (`400`) only if the body is malformed, `id` is unknown, or the
   secret is wrong (`401`). Missing metric fields default as in the old project.
-- Offline detection: a server is offline when `now - last_seen_ts > max(5 min,
+- Offline detection: a server is offline when `now - last_seen_ts > max(6 min,
   3 × report_interval)`.
 
 ## Compatibility

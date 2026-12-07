@@ -174,4 +174,4 @@ pointer/keyboard interaction. The globe island starts independently after first 
 The raw tier decimates to one sample per 10 seconds while live state and rollup
 reducers still see every report. Checkpoints are written only for dirty servers.
 Retention runs on the first maintenance tick after each UTC hour changes and applies
-the configured age and size limits. WebSocket batch frames are coalesced for 50 ms.
+the configured age and size limits. WebSocket batch frames are coalesced for 220 ms.
