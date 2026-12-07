@@ -161,6 +161,9 @@ export class Hub extends DurableObject<Env> {
       state.server = server;
       next.set(server.id, state);
     }
+    // A server deleted in the admin console must stop being written: the
+    // history writer would otherwise keep its open samples and checkpoints.
+    for (const id of previous.keys()) if (!next.has(id)) this.writer.forget(id);
     this.storeServers(servers);
     this.states = next;
     this.settings = await loadSettings(this.countedDb);

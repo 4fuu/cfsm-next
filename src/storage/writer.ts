@@ -263,6 +263,12 @@ export class HistoryWriter {
     await Promise.all([...this.knownServerIds].map((serverId) => this.state(serverId)));
   }
 
+  /** Drops a server that no longer exists, so its open samples are never written. */
+  forget(serverId: string): void {
+    this.knownServerIds.delete(serverId);
+    this.states.delete(serverId);
+  }
+
   appendInMemory(serverId: string, samples: readonly StoredSample[]): void {
     const state = this.memoryState(serverId);
     const ordered = [...samples].sort((a, b) => a.ts - b.ts);

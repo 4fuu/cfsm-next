@@ -335,3 +335,35 @@ test('a report with top-level metrics and fast samples keeps the full figures', 
   assert.equal(server.loss_cu, 5);
   assert.equal(server.load_avg, '0.5 0.4 0.3');
 });
+
+test('a server deleted in the admin console is no longer written by the Hub', async () => {
+  const Hub = await loadHub();
+  const db = new D1Adapter();
+  const env = { DB: db as unknown as D1Database, API_SECRET: 'reload-secret' };
+  const storage = new ObjectStorage();
+  db.db.prepare('INSERT INTO servers (id, name) VALUES (?, ?)').run('kept', 'Kept');
+  db.db.prepare('INSERT INTO servers (id, name) VALUES (?, ?)').run('gone', 'Gone');
+  const ctx = { storage, getWebSockets: () => [] };
+  const hub = new Hub(ctx, env);
+  const now = Date.now();
+  for (const id of ['kept', 'gone']) {
+    const response = await hub.fetch(new Request('https://hub/update', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id, secret: 'reload-secret', samples: [{ ts: now, metrics: { cpu: 1, ram_total: 1024, ram_used: 512 } }] }),
+    }));
+    assert.equal(response.status, 200);
+  }
+
+  db.db.prepare("DELETE FROM servers WHERE id = 'gone'").run();
+  await hub.fetch(new Request('https://hub/reload', { method: 'POST' }));
+  // Past the hour and the checkpoint interval, so a forgotten server would be written.
+  await hub.alarm();
+  const hour = Math.floor(now / 3_600_000) * 3_600_000;
+  await (hub as unknown as { writer: { tick(now: number): Promise<unknown> } }).writer.tick(hour + 3_600_000 + 700_000);
+
+  const body = await (await hub.fetch(new Request('https://hub/state'))).json() as { servers: Array<{ id: string }> };
+  assert.deepEqual(body.servers.map((server) => server.id), ['kept']);
+  const written = db.db.prepare('SELECT DISTINCT server_id FROM checkpoints').all() as Array<{ server_id: string }>;
+  assert.deepEqual(written.map((row) => row.server_id), ['kept']);
+});

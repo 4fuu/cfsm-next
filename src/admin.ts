@@ -45,6 +45,18 @@ async function batchStatements(db: D1Database, statements: D1PreparedStatement[]
   }
 }
 
+/** Removes a server and everything it owns: the row, its history chunks and its checkpoint. */
+function historyDeleteStatements(db: D1Database, ids: readonly string[]): D1PreparedStatement[] {
+  const statements: D1PreparedStatement[] = [];
+  for (const id of ids) {
+    statements.push(db.prepare('DELETE FROM servers WHERE id = ?').bind(id));
+    statements.push(db.prepare('DELETE FROM checkpoints WHERE server_id = ?').bind(id));
+    statements.push(db.prepare('DELETE FROM sample_chunks WHERE server_id = ?').bind(id));
+    statements.push(db.prepare('DELETE FROM rollup_chunks WHERE server_id = ?').bind(id));
+  }
+  return statements;
+}
+
 async function hubServers(env: Env): Promise<LiveServer[]> {
   const id = env.HUB.idFromName('global');
   const response = await env.HUB.get(id).fetch(new Request('https://hub/state'));
@@ -290,7 +302,7 @@ export async function handleAdminAPI(request: Request, env: Env): Promise<Respon
     }
     if (action === 'delete') {
       if (!isUuid(data.id)) return error('invalidServerId', 400);
-      await env.DB.prepare('DELETE FROM servers WHERE id = ?').bind(data.id).run();
+      await batchStatements(env.DB, historyDeleteStatements(env.DB, [data.id]));
       await reloadHub(env);
       await invalidatePages();
       return success({ success: true, message: 'serverDeleted' });
@@ -298,7 +310,7 @@ export async function handleAdminAPI(request: Request, env: Env): Promise<Respon
     if (action === 'batch_delete') {
       if (!Array.isArray(data.ids) || data.ids.length === 0) return error('selectServersToDelete', 400);
       if (!data.ids.every(isUuid)) return error('invalidServerIdInList', 400);
-      await batchStatements(env.DB, data.ids.map(id => env.DB.prepare('DELETE FROM servers WHERE id = ?').bind(id)));
+      await batchStatements(env.DB, historyDeleteStatements(env.DB, data.ids));
       await reloadHub(env);
       await invalidatePages();
       return success({ success: true, message: 'batchDeleted' });

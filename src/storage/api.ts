@@ -19,6 +19,7 @@ export interface HistoryWriter {
   openPoints(serverId: string, from: number, to: number): HistoryPoint[];
   latest(serverId: string): StoredSample | null;
   latestStored(serverId: string): Promise<StoredSample | null>;
+  forget(serverId: string): void;
 }
 
 export function createHistoryWriter(env: HistoryEnv): HistoryWriter {
@@ -45,6 +46,9 @@ export function createHistoryWriter(env: HistoryEnv): HistoryWriter {
     },
     async latestStored(serverId) {
       return engine.latestStored(serverId);
+    },
+    forget(serverId) {
+      engine.forget(serverId);
     },
   };
 }
