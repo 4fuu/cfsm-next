@@ -67,6 +67,7 @@ export function startLiveUpdates(initial: HydrationState): LiveController {
   const root = document.getElementById('root') ?? document
   let socket: WebSocket | null = null
   let stopped = false
+  let suspended = false
   let reconnectAttempt = 0
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined
@@ -143,43 +144,61 @@ export function startLiveUpdates(initial: HydrationState): LiveController {
   const mergeSample = (server: LiveServer, sample: { ts: number; data?: Record<string, unknown>; payload?: Record<string, unknown>; metrics?: Record<string, unknown> }) => {
     const patch = sample.data ?? sample.payload ?? sample.metrics
     if (!patch) return server
-    return { ...server, ...patch, last_updated: number(patch.last_updated, sample.ts), last_seen_ts: number(patch.last_seen_ts, number(server.last_seen_ts)) } as LiveServer
+    const previousSeen = number(server.last_seen_ts)
+    const seen = number(patch.last_seen_ts)
+    if (previousSeen > 0 && seen < previousSeen && (seen > 0 || patch.is_online === false)) return server
+    return { ...server, ...patch, last_updated: number(patch.last_updated, sample.ts), last_seen_ts: number(patch.last_seen_ts, previousSeen) } as LiveServer
   }
-  const markStale = () => {
-    for (const card of root.querySelectorAll<HTMLElement>('[data-node]')) {
-      const server = byId.get(card.dataset.node ?? '')
-      if (server && !online(server)) patchServer(server)
-    }
-  }
-
   const sendActivity = (active: boolean) => {
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'activity', active }))
   }
+  const subscribe = () => {
+    if (socket?.readyState !== WebSocket.OPEN) return
+    socket.send(JSON.stringify({ type: 'subscribe', scope: 'all', ids: initial.servers.map((server) => server.id) }))
+    sendActivity(typeof document === 'undefined' || document.visibilityState !== 'hidden')
+  }
   const connect = () => {
-    if (stopped || typeof WebSocket === 'undefined') return
+    if (stopped || suspended || typeof WebSocket === 'undefined') return
+    if (socket && socket.readyState !== WebSocket.CLOSED && socket.readyState !== WebSocket.CLOSING) return
     if (reconnectTimer) clearTimeout(reconnectTimer)
+    reconnectTimer = undefined
+    if (socket) {
+      socket.onopen = null
+      socket.onmessage = null
+      socket.onclose = null
+      socket.onerror = null
+      try { socket.close() } catch { /* already closed */ }
+    }
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-    socket = new WebSocket(`${protocol}//${location.host}/api/ws`)
-    socket.onopen = () => {
+    const ws = new WebSocket(`${protocol}//${location.host}/api/ws`)
+    socket = ws
+    ws.onopen = () => {
+      if (socket !== ws) return
       reconnectAttempt = 0
       lastFrameAt = Date.now()
-      socket?.send(JSON.stringify({ type: 'subscribe', scope: 'all', ids: initial.servers.map((server) => server.id) }))
-      sendActivity(typeof document === 'undefined' || document.visibilityState !== 'hidden')
+      subscribe()
     }
-    socket.onmessage = (event) => {
+    ws.onmessage = (event) => {
+      if (socket !== ws) return
       lastFrameAt = Date.now()
       let frame: LiveFrame
       try { frame = JSON.parse(String(event.data)) as LiveFrame } catch { return }
       if (frame.type === 'hello') {
-        socket?.send(JSON.stringify({ type: 'subscribe', scope: 'all', ids: initial.servers.map((server) => server.id) }))
+        subscribe()
         return
       }
       if (frame.type === 'ping') {
-        socket?.send(JSON.stringify({ type: 'pong', ts: Date.now() }))
+        ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }))
         return
       }
       if (frame.type === 'snapshot' || frame.type === 'tick') {
-        for (const server of frame.servers ?? []) byId.set(server.id, server)
+        for (const server of frame.servers ?? []) {
+          const previous = byId.get(server.id)
+          const previousSeen = Number(previous?.last_seen_ts || 0)
+          const seen = Number(server.last_seen_ts || 0)
+          if (previousSeen > 0 && seen < previousSeen) continue
+          byId.set(server.id, server)
+        }
         schedulePatch(true)
         return
       }
@@ -196,34 +215,74 @@ export function startLiveUpdates(initial: HydrationState): LiveController {
       if (frame.type === 'presence') {
         for (const update of frame.servers ?? []) {
           const server = byId.get(update.id)
-          if (server) byId.set(update.id, { ...server, is_online: update.online, last_seen_ts: update.lastSeenTs })
+          if (!server) continue
+          const previousSeen = number(server.last_seen_ts)
+          const seen = number(update.lastSeenTs)
+          if (previousSeen > 0 && seen < previousSeen) continue
+          byId.set(update.id, { ...server, is_online: update.online, last_seen_ts: update.lastSeenTs })
         }
         schedulePatch(true)
       }
     }
-    socket.onclose = () => {
-      if (stopped) return
+    ws.onclose = () => {
+      if (socket !== ws) return
+      socket = null
+      if (stopped || suspended) return
       reconnectAttempt += 1
-      reconnectTimer = setTimeout(connect, Math.min(30_000, 1000 * 2 ** Math.min(reconnectAttempt - 1, 5)))
+      const delay = Math.min(30_000, 1000 * 2 ** Math.min(reconnectAttempt - 1, 5))
+      reconnectTimer = setTimeout(connect, Math.floor(delay * (0.5 + Math.random())))
     }
-    socket.onerror = () => socket?.close()
+    ws.onerror = () => {
+      if (socket === ws) ws.close()
+    }
   }
 
+  const recover = () => {
+    if (stopped || suspended || document.visibilityState === 'hidden') return
+    if (reconnectTimer) clearTimeout(reconnectTimer)
+    reconnectTimer = undefined
+    sendActivity(true)
+    connect()
+    subscribe()
+  }
+  const suspend = () => {
+    if (stopped || suspended) return
+    suspended = true
+    if (reconnectTimer) clearTimeout(reconnectTimer)
+    reconnectTimer = undefined
+    sendActivity(false)
+    socket?.close()
+    socket = null
+  }
+  const resume = () => {
+    if (stopped) return
+    suspended = false
+    recover()
+  }
   const onVisibility = () => {
     if (document.visibilityState === 'hidden') sendActivity(false)
-    else {
-      sendActivity(true)
-      if (!socket || socket.readyState === WebSocket.CLOSED) connect()
-    }
+    else recover()
+  }
+  const onRecovery = () => recover()
+  const onPageshow = (event: PageTransitionEvent) => {
+    if (event.persisted) resume()
   }
   document.addEventListener('visibilitychange', onVisibility)
+  window.addEventListener('pagehide', suspend)
+  window.addEventListener('pageshow', onPageshow)
+  window.addEventListener('focus', onRecovery)
+  window.addEventListener('online', onRecovery)
+  const lifecycleDocument = document as unknown as EventTarget
+  lifecycleDocument.addEventListener('freeze', suspend)
+  lifecycleDocument.addEventListener('resume', resume)
   heartbeatTimer = setInterval(() => {
+    if (suspended) return
     if (document.visibilityState !== 'hidden' && Date.now() - lastFrameAt > 12_000) {
-      markStale()
       socket?.close()
+      connect()
       return
     }
-    socket?.send(JSON.stringify({ type: 'ping', ts: Date.now() }))
+    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'ping', ts: Date.now() }))
   }, 5000)
 
   for (const server of byId.values()) patchServer(server)
@@ -239,6 +298,13 @@ export function startLiveUpdates(initial: HydrationState): LiveController {
       if (heartbeatTimer) clearInterval(heartbeatTimer)
       if (patchFrame) cancelAnimationFrame(patchFrame)
       document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pagehide', suspend)
+      window.removeEventListener('pageshow', onPageshow)
+      window.removeEventListener('focus', onRecovery)
+      window.removeEventListener('online', onRecovery)
+      const lifecycleDocument = document as unknown as EventTarget
+      lifecycleDocument.removeEventListener('freeze', suspend)
+      lifecycleDocument.removeEventListener('resume', resume)
     },
   }
 }

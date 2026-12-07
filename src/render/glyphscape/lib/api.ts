@@ -291,7 +291,15 @@ export function useCfsmNodes({
     }
     setError(null)
     const prevByKey = new Map(serversRef.current.map((s) => [`${s._apiBase || ''}\0${s.id}`, s]))
-    const nextServers = servers.map((s) => preserveLiveLatencyWindow(prevByKey.get(`${s._apiBase || ''}\0${s.id}`), s))
+    const nextServers = servers.map((s) => {
+      const previous = prevByKey.get(`${s._apiBase || ''}\0${s.id}`)
+      if (previous) {
+        const previousSeen = Number(previous.last_seen_ts || 0)
+        const freshSeen = Number(s.last_seen_ts || 0)
+        if (previousSeen > 0 && freshSeen < previousSeen) return previous
+      }
+      return preserveLiveLatencyWindow(previous, s)
+    })
     commitServers(nextServers)
     return nextServers
   }, [ready, primaryConfig, onAuthError, onTurnstileError, commitServers])

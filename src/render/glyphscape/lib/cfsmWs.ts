@@ -138,6 +138,9 @@ export function preserveLiveLatencyWindow(prev: Server | undefined, fresh: Serve
  */
 export function mergeServerMetrics(existing: Server, sampleData: Partial<Server> | undefined, receivedAt?: number): Server {
   if (!sampleData || typeof sampleData !== 'object') return existing
+  const existingSeen = Number(existing.last_seen_ts || 0)
+  const sampleSeen = Number(sampleData.last_seen_ts || 0)
+  if (existingSeen > 0 && sampleSeen < existingSeen && sampleData.is_online === false) return existing
   const next: Server = { ...existing }
   for (const [key, value] of Object.entries(sampleData)) {
     if ((key.startsWith('route_') || key === 'unlock_meta') && (value === undefined || value === null)) {
@@ -200,7 +203,7 @@ const MAX_BACKOFF_MS = 30000
 const MAX_RECONNECT_ATTEMPTS = 10
 const RENDER_THROTTLE_MS = 1000
 const HEARTBEAT_MS = 15_000
-const STALE_MS = 12_000
+const STALE_MS = 45_000
 
 export class CfsmWsManager {
   private targets: WsConnectionTarget[] = []
@@ -208,15 +211,23 @@ export class CfsmWsManager {
   private reconnectTimers = new Map<string, number>()
   private attempts = new Map<string, number>()
   private sampleBuffer = new Map<string, Map<string, Partial<Server>>>()
+  private lastSeen = new Map<string, number>()
   private flushTimer: number | null = null
   private heartbeatTimer: number | null = null
+  private recoveryTimer: number | null = null
+  private lastRecoveryAt = 0
   private lastFrameAt = Date.now()
   private sessionTimeoutTimer: number | null = null
   private timeoutMinutes = 0
   private stopped = true
   private timedOutByUserLimit = false
+  private suspended = false
   private callbacks: WsManagerCallbacks
   private visibilityListener: (() => void) | null = null
+  private recoveryListener: (() => void) | null = null
+  private suspendListener: (() => void) | null = null
+  private resumeListener: (() => void) | null = null
+  private pageshowListener: ((event: PageTransitionEvent) => void) | null = null
 
   constructor(callbacks: WsManagerCallbacks) {
     this.callbacks = callbacks
@@ -228,6 +239,7 @@ export class CfsmWsManager {
     this.timeoutMinutes = Math.max(0, Number(timeoutMinutes || 0))
     this.stopped = false
     this.timedOutByUserLimit = false
+    this.suspended = false
 
     this.bindVisibilityListener()
     this.startFlushLoop()
@@ -243,6 +255,7 @@ export class CfsmWsManager {
     if (!this.targets.length) return
     this.timedOutByUserLimit = false
     this.stopped = false
+    this.suspended = false
     this.attempts.clear()
     this.armSessionTimeout()
     for (const target of this.targets) {
@@ -257,8 +270,10 @@ export class CfsmWsManager {
     this.clearFlushLoop()
     this.clearHeartbeat()
     this.clearSessionTimeout()
+    this.clearRecoveryTimer()
     this.sampleBuffer.clear()
     this.attempts.clear()
+    this.lastRecoveryAt = 0
   }
 
   private closeAllSockets() {
@@ -304,7 +319,69 @@ export class CfsmWsManager {
 
   private sendActivity(active: boolean) {
     for (const ws of this.sockets.values()) {
+      if (ws.readyState !== WebSocket.OPEN) continue
       try { ws.send(JSON.stringify({ type: 'activity', active })) } catch { /* socket closed */ }
+    }
+  }
+
+  private subscribeTarget(target: WsConnectionTarget, ws: WebSocket) {
+    const ids = (target.scope === 'single' ? [target.serverId ?? target.ids[0]] : target.ids).filter((id): id is string => Boolean(id)).slice(0, 500)
+    ws.send(JSON.stringify({ type: 'subscribe', scope: 'all', ids }))
+    ws.send(JSON.stringify({ type: 'activity', active: typeof document === 'undefined' || document.visibilityState !== 'hidden' }))
+  }
+
+  private ensureConnections() {
+    for (const target of this.targets) {
+      const ws = this.sockets.get(target.baseUrl)
+      if (ws && ws.readyState !== WebSocket.CLOSED && ws.readyState !== WebSocket.CLOSING) continue
+      const timer = this.reconnectTimers.get(target.baseUrl)
+      if (timer !== undefined) clearTimeout(timer)
+      this.reconnectTimers.delete(target.baseUrl)
+      if (ws) {
+        ws.onopen = null
+        ws.onmessage = null
+        ws.onclose = null
+        ws.onerror = null
+        try { ws.close() } catch { /* already closed */ }
+      }
+      this.sockets.delete(target.baseUrl)
+      this.connectTarget(target)
+    }
+  }
+
+  private resubscribe() {
+    for (const target of this.targets) {
+      const ws = this.sockets.get(target.baseUrl)
+      if (ws?.readyState === WebSocket.OPEN) this.subscribeTarget(target, ws)
+    }
+  }
+
+  private recover() {
+    if (this.stopped || this.timedOutByUserLimit || this.suspended) return
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    this.attempts.clear()
+    this.sendActivity(true)
+    this.ensureConnections()
+    this.resubscribe()
+    const now = Date.now()
+    const refreshNow = now - this.lastRecoveryAt > 1000
+    this.lastRecoveryAt = now
+    if (refreshNow) void Promise.resolve(this.callbacks.onVisibilityRestored())
+    this.clearRecoveryTimer()
+    this.recoveryTimer = window.setTimeout(() => {
+      this.recoveryTimer = null
+      if (this.stopped || this.timedOutByUserLimit || this.suspended) return
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      this.ensureConnections()
+      this.resubscribe()
+      void Promise.resolve(this.callbacks.onVisibilityRestored())
+    }, 3000)
+  }
+
+  private clearRecoveryTimer() {
+    if (this.recoveryTimer !== null) {
+      clearTimeout(this.recoveryTimer)
+      this.recoveryTimer = null
     }
   }
 
@@ -312,10 +389,10 @@ export class CfsmWsManager {
     this.clearHeartbeat()
     this.lastFrameAt = Date.now()
     this.heartbeatTimer = window.setInterval(() => {
+      if (this.suspended) return
       if (typeof document !== 'undefined' && document.visibilityState !== 'hidden' && Date.now() - this.lastFrameAt > STALE_MS) {
-        this.callbacks.onStatusChange?.(false)
         this.closeAllSockets()
-        for (const target of this.targets) this.connectTarget(target)
+        this.recover()
         return
       }
       for (const ws of this.sockets.values()) {
@@ -348,38 +425,77 @@ export class CfsmWsManager {
     }
   }
 
+  private suspend() {
+    if (this.stopped || this.suspended) return
+    this.suspended = true
+    this.clearRecoveryTimer()
+    this.sendActivity(false)
+    this.closeAllSockets()
+  }
+
+  private resume() {
+    if (this.stopped || this.timedOutByUserLimit) return
+    this.suspended = false
+    this.recover()
+  }
+
   private bindVisibilityListener() {
     this.unbindVisibilityListener()
     if (typeof document === 'undefined') return
     this.visibilityListener = () => {
       if (this.stopped || this.timedOutByUserLimit) return
-      if (document.visibilityState === 'hidden') {
-        this.sendActivity(false)
-      } else if (document.visibilityState === 'visible') {
-        this.sendActivity(true)
-        void Promise.resolve(this.callbacks.onVisibilityRestored()).finally(() => {
-          if (this.stopped || this.timedOutByUserLimit) return
-          this.attempts.clear()
-          for (const target of this.targets) {
-            if (!this.sockets.has(target.baseUrl)) this.connectTarget(target)
-          }
-        })
-      }
+      if (document.visibilityState === 'hidden') this.sendActivity(false)
+      else this.recover()
+    }
+    this.recoveryListener = () => this.recover()
+    this.suspendListener = () => this.suspend()
+    this.resumeListener = () => this.resume()
+    this.pageshowListener = (event) => {
+      if (event.persisted) this.resume()
     }
     document.addEventListener('visibilitychange', this.visibilityListener)
+    window.addEventListener('pagehide', this.suspendListener)
+    window.addEventListener('pageshow', this.pageshowListener)
+    window.addEventListener('focus', this.recoveryListener)
+    window.addEventListener('online', this.recoveryListener)
+    const lifecycleDocument = document as unknown as EventTarget
+    lifecycleDocument.addEventListener('freeze', this.suspendListener)
+    lifecycleDocument.addEventListener('resume', this.resumeListener)
   }
 
   private unbindVisibilityListener() {
     if (this.visibilityListener && typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.visibilityListener)
     }
+    if (this.suspendListener && typeof document !== 'undefined') {
+      const lifecycleDocument = document as unknown as EventTarget
+      lifecycleDocument.removeEventListener('freeze', this.suspendListener)
+    }
+    if (this.resumeListener && typeof document !== 'undefined') {
+      const lifecycleDocument = document as unknown as EventTarget
+      lifecycleDocument.removeEventListener('resume', this.resumeListener)
+    }
+    if (typeof window !== 'undefined') {
+      if (this.suspendListener) window.removeEventListener('pagehide', this.suspendListener)
+      if (this.pageshowListener) window.removeEventListener('pageshow', this.pageshowListener)
+      if (this.recoveryListener) {
+        window.removeEventListener('focus', this.recoveryListener)
+        window.removeEventListener('online', this.recoveryListener)
+      }
+    }
     this.visibilityListener = null
+    this.recoveryListener = null
+    this.suspendListener = null
+    this.resumeListener = null
+    this.pageshowListener = null
   }
 
   private connectTarget(target: WsConnectionTarget) {
-    if (this.stopped || this.timedOutByUserLimit) return
+    if (this.stopped || this.timedOutByUserLimit || this.suspended) return
     if (target.scope === 'all' && target.ids.length === 0) return
     if (typeof WebSocket === 'undefined') return
+    const existing = this.sockets.get(target.baseUrl)
+    if (existing && existing.readyState !== WebSocket.CLOSED && existing.readyState !== WebSocket.CLOSING) return
 
     const subscribeParam = target.scope === 'single' ? target.serverId : 'all'
     const token = !isSameOrigin(target.baseUrl) ? getJwtToken() : ''
@@ -391,11 +507,7 @@ export class CfsmWsManager {
     const ws = new WebSocket(wsUrl)
     this.sockets.set(target.baseUrl, ws)
 
-    const subscribe = () => {
-      const ids = (target.scope === 'single' ? [target.serverId ?? target.ids[0]] : target.ids).filter((id): id is string => Boolean(id)).slice(0, 500)
-      ws.send(JSON.stringify({ type: 'subscribe', scope: 'all', ids }))
-      ws.send(JSON.stringify({ type: 'activity', active: typeof document === 'undefined' || document.visibilityState !== 'hidden' }))
-    }
+    const subscribe = () => this.subscribeTarget(target, ws)
 
     ws.onopen = () => {
       this.attempts.set(target.baseUrl, 0)
@@ -422,6 +534,11 @@ export class CfsmWsManager {
             this.sampleBuffer.set(target.baseUrl, buf)
           }
           for (const live of msg.servers) {
+            const key = `${target.baseUrl}\0${live.id}`
+            const seen = Number(live.last_seen_ts || 0)
+            const previousSeen = this.lastSeen.get(key) || 0
+            if (previousSeen > 0 && seen < previousSeen) continue
+            if (seen > 0) this.lastSeen.set(key, seen)
             const mapped = liveServerToServer(live)
             mapped._apiBase = target.baseUrl
             mapped._uid = target.multi ? `${target.baseUrl}::${live.id}` : live.id
@@ -441,6 +558,11 @@ export class CfsmWsManager {
               const payload = extractSamplePayload(s)
               if (!payload) continue
               const withTs = !payload.timestamp && s.ts ? { ...payload, timestamp: s.ts } : payload
+              const seen = Number(withTs.last_seen_ts || 0)
+              const key = `${target.baseUrl}\0${upd.serverId}`
+              const previousSeen = this.lastSeen.get(key) || 0
+              if (previousSeen > 0 && seen < previousSeen && (seen > 0 || withTs.is_online === false)) continue
+              if (seen > 0) this.lastSeen.set(key, Math.max(previousSeen, seen))
               const prev = buf.get(upd.serverId)
               buf.set(upd.serverId, prev ? { ...prev, ...withTs } : { ...withTs })
             }
@@ -453,6 +575,10 @@ export class CfsmWsManager {
             this.sampleBuffer.set(target.baseUrl, buf)
           }
           for (const update of msg.servers) {
+            const key = `${target.baseUrl}\0${update.id}`
+            const previousSeen = this.lastSeen.get(key) || 0
+            if (previousSeen > 0 && Number(update.lastSeenTs || 0) < previousSeen) continue
+            if (Number(update.lastSeenTs || 0) > 0) this.lastSeen.set(key, Math.max(previousSeen, Number(update.lastSeenTs)))
             const prev = buf.get(update.id)
             if (prev) buf.set(update.id, { ...prev, is_online: update.online, last_seen_ts: update.lastSeenTs })
           }
@@ -463,9 +589,10 @@ export class CfsmWsManager {
     }
 
     ws.onclose = (ev) => {
+      if (this.sockets.get(target.baseUrl) !== ws) return
       this.sockets.delete(target.baseUrl)
       this.callbacks.onStatusChange?.(this.sockets.size > 0)
-      if (this.stopped || this.timedOutByUserLimit) return
+      if (this.stopped || this.timedOutByUserLimit || this.suspended) return
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       if (ev.code === 1008) return
 
@@ -476,7 +603,7 @@ export class CfsmWsManager {
       const timer = window.setTimeout(() => {
         this.reconnectTimers.delete(target.baseUrl)
         this.connectTarget(target)
-      }, delay)
+      }, Math.floor(delay * (0.5 + Math.random())))
       this.reconnectTimers.set(target.baseUrl, timer)
     }
 

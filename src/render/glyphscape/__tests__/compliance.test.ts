@@ -237,6 +237,10 @@ describe('CF-Server-Monitor Glyphscape compliance', () => {
     const withIo = { ...baseServer, disk: io }
     expect(mergeServerMetrics(withIo, { cpu: 5 }, Date.now()).disk).toEqual(io)
     expect(mergeServerMetrics(withIo, { cpu: 5, disk_used: 100 }, Date.now()).disk).toBeUndefined()
+
+    const current = { ...baseServer, cpu: 55, last_seen_ts: Date.now(), is_online: true }
+    expect(mergeServerMetrics(current, { cpu: 0, last_seen_ts: current.last_seen_ts - 1, is_online: false })).toBe(current)
+    expect(mergeServerMetrics(current, { cpu: 0, last_seen_ts: 0, is_online: false })).toBe(current)
   })
 
   it('reads the hub traffic modes, unset prices and default probe node names', () => {
