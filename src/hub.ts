@@ -22,6 +22,7 @@ interface LiveState {
   lossWindow: LatencyPoint[];
   /** The samples of the last report, for `/api/servers` replay. */
   lastReport: { reportTs: number; samples: Array<{ ts: number; data: Record<string, unknown> }> } | null;
+  latencyMs: number;
 }
 
 type WatchTier = 'active' | 'hidden' | 'none';
@@ -51,10 +52,14 @@ const HOUR_MS = 3_600_000;
 const SERVER_METADATA_FLUSH_MS = 3_600_000;
 const HIDDEN_REPORT_MS = 30_000;
 const IDLE_REPORT_MS = 300_000;
+const BROADCAST_BATCH_MS = 220;
+const REPORT_PHASE_WINDOW_MS = 80;
+const MAX_REPORT_LEAD_MS = 100;
+const MIN_REPORT_LEAD_MS = 100;
 const SERVER_SNAPSHOT_VERSION = '1';
 
 function emptyState(server: StoredServer): LiveState {
-  return { server, metrics: normalizeMetrics({}), agentVersion: '', lastUpdated: 0, lastSeenTs: server.last_seen_ts, latencyWindow: [], lossWindow: [], lastReport: null };
+  return { server, metrics: normalizeMetrics({}), agentVersion: '', lastUpdated: 0, lastSeenTs: server.last_seen_ts, latencyWindow: [], lossWindow: [], lastReport: null, latencyMs: 0 };
 }
 
 function onlineThreshold(server: StoredServer): number {
@@ -64,6 +69,23 @@ function onlineThreshold(server: StoredServer): number {
 function watchReportInterval(server: StoredServer, tier: WatchTier): number {
   if (tier === 'active') return Math.max(1_000, server.wss_report_interval * 1000);
   return tier === 'hidden' ? HIDDEN_REPORT_MS : IDLE_REPORT_MS;
+}
+
+function serverPhase(serverId: string, span: number): number {
+  let hash = 2166136261;
+  for (let i = 0; i < serverId.length; i += 1) {
+    hash ^= serverId.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) % span;
+}
+
+function nextWatchReportAt(server: StoredServer, tier: WatchTier, now: number, latencyMs: number): number {
+  const interval = watchReportInterval(server, tier);
+  const lead = Math.min(MAX_REPORT_LEAD_MS, Math.max(0, Math.round(latencyMs / 2)));
+  const phase = serverPhase(server.id, REPORT_PHASE_WINDOW_MS);
+  const slot = Math.ceil((now + MIN_REPORT_LEAD_MS) / interval) * interval;
+  return slot + MAX_REPORT_LEAD_MS + phase - lead;
 }
 
 function stateOnline(state: LiveState): boolean {
@@ -97,6 +119,7 @@ export class Hub extends DurableObject<Env> {
   private durableObjectRequests = 0;
   private pendingServerTimes = new Map<string, { lastSampleTs: number; lastSeenTs: number }>();
   private presenceNotified = new Set<string>();
+  private lastImmediateReport = new Map<string, number>();
   private pendingUpdates = new Map<string, Array<{ ts: number; data: Record<string, unknown> }>>();
   private broadcastTimer: ReturnType<typeof setTimeout> | null = null;
   private alarmAt: number | null = null;
@@ -289,7 +312,7 @@ export class Hub extends DurableObject<Env> {
         this.broadcastTimer = setTimeout(() => {
           this.broadcastTimer = null;
           this.flushPendingUpdates();
-        }, 50) as ReturnType<typeof setTimeout> & { unref?: () => void };
+        }, BROADCAST_BATCH_MS) as ReturnType<typeof setTimeout> & { unref?: () => void };
         this.broadcastTimer.unref?.();
       }
       return;
@@ -363,7 +386,23 @@ export class Hub extends DurableObject<Env> {
       if (attachment.watchTier === tier && attachment.watched === active) continue;
       const next = { ...attachment, watched: active, watchTier: tier };
       ws.serializeAttachment(next);
-      this.send(ws, { type: 'watch', ts: Date.now(), serverId: attachment.serverId, active, tier });
+      const state = this.states.get(attachment.serverId);
+      if (!state) continue;
+      const serverTime = Date.now();
+      const nextWssReportAt = nextWatchReportAt(state.server, tier, serverTime, state.latencyMs);
+      this.send(ws, { type: 'watch', ts: serverTime, serverId: attachment.serverId, active, tier, nextWssReportAt, serverTime });
+    }
+  }
+
+  private requestImmediateReport(ids?: string[]): void {
+    const allowed = ids ? new Set(ids) : null;
+    const now = Date.now();
+    for (const { ws, attachment } of this.connectedAgents()) {
+      if (!attachment.authenticated || !attachment.serverId) continue;
+      if (allowed && !allowed.has(attachment.serverId)) continue;
+      if (now - (this.lastImmediateReport.get(attachment.serverId) ?? 0) < 250) continue;
+      this.lastImmediateReport.set(attachment.serverId, now);
+      this.send(ws, { type: 'report_now', ts: now, serverId: attachment.serverId });
     }
   }
 
@@ -402,6 +441,10 @@ export class Hub extends DurableObject<Env> {
     this.writer.append(report.id, wireSamples);
     await this.ensureAlarm();
     const now = Date.now();
+    const measuredRtt = report.rttMs ?? (report.sentAt ? now - report.sentAt : 0);
+    if (measuredRtt > 0 && measuredRtt <= 60_000) {
+      state.latencyMs = state.latencyMs > 0 ? Math.round(state.latencyMs * 0.7 + measuredRtt * 0.3) : Math.round(measuredRtt);
+    }
     const latest = report.samples.at(-1);
     if (latest) {
       state.metrics = mergeSampleMetrics(state.metrics, latest);
@@ -638,19 +681,24 @@ export class Hub extends DurableObject<Env> {
         return;
       }
       const reportIntervalMs = Math.max(60_000, state.server.report_interval * 1000);
-      const nextReportMs = watchReportInterval(state.server, tier);
+      const serverTime = Date.now();
+      const interval = watchReportInterval(state.server, tier);
+      const scheduleAnchor = report.reportNowAt && report.reportNowAt <= serverTime && report.reportNowAt > serverTime - interval ? report.reportNowAt : serverTime;
+      let nextReportAt = nextWatchReportAt(state.server, tier, scheduleAnchor, state.latencyMs);
+      if (nextReportAt <= serverTime + 50) nextReportAt += interval;
+      const nextReportMs = Math.max(1, nextReportAt - serverTime);
       if (Number.isInteger(schema) && schema >= 3 && schema <= 7) {
         const descriptor = await describeAgentConfig(state.server, this.settings, schema);
         const hasConfig = md5 !== descriptor.md5 || descriptor.hasCorrection;
         this.send(ws, {
-          type: 'ack', ts: Date.now(), persisted: true, nextD1WriteAfterMs: tier === 'none' ? IDLE_REPORT_MS : reportIntervalMs,
-          nextWssReportAfterMs: nextReportMs,
+          type: 'ack', ts: serverTime, serverTime, persisted: true, nextD1WriteAfterMs: tier === 'none' ? IDLE_REPORT_MS : reportIntervalMs,
+          nextWssReportAfterMs: nextReportMs, nextWssReportAt: nextReportAt,
           config_schema: schema, config_md5: descriptor.md5, has_config: hasConfig,
           ua: String(this.settings.ua || 'cfsm'),
           ...(hasConfig ? { body: descriptor.body, config_body: descriptor.body, payload: { ...descriptor.payload, config_md5: descriptor.md5 } } : {}),
         });
       } else {
-        this.send(ws, { type: 'ack', ts: Date.now(), persisted: false, nextD1WriteAfterMs: tier === 'none' ? IDLE_REPORT_MS : ALARM_MS, nextWssReportAfterMs: nextReportMs });
+        this.send(ws, { type: 'ack', ts: serverTime, serverTime, persisted: false, nextD1WriteAfterMs: tier === 'none' ? IDLE_REPORT_MS : ALARM_MS, nextWssReportAfterMs: nextReportMs, nextWssReportAt: nextReportAt });
       }
     } catch (error) {
       const status = error instanceof IngestError ? error.status : 500;
@@ -676,6 +724,7 @@ export class Hub extends DurableObject<Env> {
       if (attachment.active === active) return;
       ws.serializeAttachment({ ...attachment, active });
       this.notifyAgentWatch();
+      if (active) this.requestImmediateReport(attachment.ids);
       return;
     }
     if (frame.type === 'subscribe') {
@@ -687,6 +736,7 @@ export class Hub extends DurableObject<Env> {
       this.send(ws, { type: 'subscribed', scope, ...(ids ? { ids } : {}), count: servers.length });
       this.send(ws, { type: 'snapshot', ts: Date.now(), servers });
       this.notifyAgentWatch();
+      if (next.active) this.requestImmediateReport(next.ids);
     }
   }
 

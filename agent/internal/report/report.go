@@ -30,7 +30,16 @@ type Result struct {
 	Header            http.Header
 	ViaWS             bool
 	NextWSReportAfter time.Duration
+	NextWSReportAt    time.Time
 	NextD1WriteAfter  time.Duration
+	ServerTime        time.Time
+}
+
+type Watch struct {
+	NextReportAt time.Time
+	ServerTime   time.Time
+	RequestedAt  time.Time
+	Immediate    bool
 }
 
 type StatusError struct {

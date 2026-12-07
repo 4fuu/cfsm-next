@@ -66,11 +66,11 @@ func TestHTTPConfigResetsAttemptTimestamp(t *testing.T) {
 		http:      report.NewHTTPClient(),
 		gate:      newRetryGate(func() time.Time { return now }),
 	}
-	firstBody, err := a.buildBody(cfg, metrics.Metrics{}, true)
+	firstBody, err := a.buildBody(cfg, metrics.Metrics{}, true, now, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.send(context.Background(), cfg, firstBody, false, now, metrics.Metrics{})
+	a.send(context.Background(), cfg, firstBody, false, now, metrics.Metrics{}, time.Time{})
 	if !a.lastPOSTAttempt.IsZero() {
 		t.Fatalf("config apply did not reset the POST timestamp: %s", a.lastPOSTAttempt)
 	}
@@ -78,12 +78,65 @@ func TestHTTPConfigResetsAttemptTimestamp(t *testing.T) {
 	if next.ConfigMD5 != md5Value || next.CollectInterval != 2 {
 		t.Fatalf("config was not applied: %+v", next)
 	}
-	secondBody, err := a.buildBody(next, metrics.Metrics{}, true)
+	secondBody, err := a.buildBody(next, metrics.Metrics{}, true, now, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.send(context.Background(), next, secondBody, false, now, metrics.Metrics{})
+	a.send(context.Background(), next, secondBody, false, now, metrics.Metrics{}, time.Time{})
 	if !a.lastPOSTAttempt.Equal(now) || requests.Load() != 2 {
 		t.Fatalf("timestamp=%s requests=%d", a.lastPOSTAttempt, requests.Load())
+	}
+}
+
+func TestWatchScheduleOverridesAndImmediateIsSeparate(t *testing.T) {
+	now := time.UnixMilli(1_000_000)
+	a := &Agent{now: func() time.Time { return now }, clockOffset: 2 * time.Second, clockSynced: true}
+	serverNext := now.Add(12 * time.Second)
+	a.applyWatch(report.Watch{NextReportAt: serverNext, ServerTime: now.Add(2 * time.Second)})
+	if !a.nextWSReport.Equal(now.Add(10 * time.Second)) {
+		t.Fatalf("absolute schedule was not converted to local time: %s", a.nextWSReport)
+	}
+	a.applyWatch(report.Watch{NextReportAt: serverNext.Add(5 * time.Second), ServerTime: now.Add(3 * time.Second)})
+	if !a.nextWSReport.Equal(now.Add(15 * time.Second)) {
+		t.Fatalf("new schedule did not overwrite the old waiting instruction: %s", a.nextWSReport)
+	}
+	a.applyWatch(report.Watch{NextReportAt: serverNext.Add(9 * time.Second), ServerTime: now.Add(2500 * time.Millisecond)})
+	if !a.nextWSReport.Equal(now.Add(15 * time.Second)) {
+		t.Fatalf("stale schedule overwrote a newer acknowledgement: %s", a.nextWSReport)
+	}
+	requestedAt := now.Add(-500 * time.Millisecond)
+	a.applyWatch(report.Watch{Immediate: true, RequestedAt: requestedAt})
+	if !a.nextWSReport.Equal(now) || !a.immediateWSReport || !a.immediateRequestAt.Equal(requestedAt) {
+		t.Fatalf("report_now did not request an immediate report: %s", a.nextWSReport)
+	}
+	body, err := a.buildBody(config.Default(), metrics.Metrics{}, true, now, requestedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload reportBody
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.ReportNowAt != requestedAt.UnixMilli() {
+		t.Fatalf("immediate request timestamp was not echoed: %d", payload.ReportNowAt)
+	}
+	a.applyWatch(report.Watch{NextReportAt: serverNext.Add(12 * time.Second), ServerTime: now.Add(4 * time.Second)})
+	if !a.immediateWSReport {
+		t.Fatal("a newer schedule discarded the pending immediate report")
+	}
+}
+
+func TestTimingCalibrationAndAbsoluteNextReport(t *testing.T) {
+	now := time.UnixMilli(1_000_000)
+	a := &Agent{now: func() time.Time { return now }}
+	sentAt := now
+	receivedAt := now.Add(100 * time.Millisecond)
+	result := report.Result{ServerTime: sentAt.Add(2*time.Second + 50*time.Millisecond), NextWSReportAt: sentAt.Add(12 * time.Second)}
+	a.applyTiming(result, sentAt, receivedAt)
+	if a.rtt != 100*time.Millisecond || a.clockOffset != 2*time.Second || !a.clockSynced {
+		t.Fatalf("unexpected calibration: rtt=%s offset=%s synced=%v", a.rtt, a.clockOffset, a.clockSynced)
+	}
+	if next := a.nextReportTime(result, receivedAt); !next.Equal(receivedAt.Add(9*time.Second + 900*time.Millisecond)) {
+		t.Fatalf("unexpected local next report time: %s", next)
 	}
 }

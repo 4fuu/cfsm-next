@@ -53,11 +53,9 @@ For a private repository, authenticate the script download as well as the releas
 
 The installer supports systemd, OpenRC, and a detached no-init fallback. Common upstream flags are accepted, including `-instance`, `-interval`, `-collect_interval`, `-wss_report_interval`, `-ct`, `-cu`, `-cm`, `-bd`/`-bgp`, `-node_1` through `-node_4`, `-interface`, `-reset_day`, `-connection_mode`, `-ping_mode`, `-ping_source`, `-ua`, `-rx_correction`, and `-tx_correction`. Automatic updates are intentionally rejected because runtime network access is limited to the worker and probe targets.
 
-In auto WebSocket mode the Hub owns the reporting cadence. The agent follows `nextWssReportAfterMs` from each acknowledgement and does not hard-code the active, hidden-page, or idle intervals. A `watch` frame wakes it immediately when browser presence or visibility changes. The agent sends a lightweight heartbeat every 30 seconds; the Hub replies with `pong`, so neither side needs a fixed reporting frequency to keep the connection alive. Every report carries `config_schema` and `config_md5`, so a successful configuration update is not repeated on the next frame. Probe hostnames are cached for 5 minutes to avoid repeating DNS lookups on every 5-second round.
+In auto WebSocket mode the Hub owns the reporting cadence. Each acknowledgement carries an absolute `nextWssReportAt` server timestamp; the agent calibrates clock offset and RTT from `serverTime`, converts that timestamp to local time, and lets the newest schedule overwrite any older waiting instruction. A separate `report_now` frame requests one immediate report without changing the cadence; the acknowledgement for that report schedules the next aligned slot. The Hub staggers agents by measured latency and a stable per-server phase, then batches nearby updates before broadcasting them to active browsers. The agent sends a lightweight heartbeat every 30 seconds; the Hub replies with `pong`, so neither side needs a fixed reporting frequency to keep the connection alive. Every report carries `config_schema` and `config_md5`, so a successful configuration update is not repeated on the next frame. Probe hostnames are cached for 5 minutes to avoid repeating DNS lookups on every 5-second round.
 
 ```sh
 cfsm-agent install -id=SERVER_ID -secret=SECRET -url=WORKER_URL -instance=eth1
 cfsm-agent uninstall -instance=eth1
 ```
-
-This thread does not publish a release or install the agent on a server.

@@ -24,7 +24,7 @@ export function SceneStage({ hostRef, scene, feed, fish, paused = false }: {
   const [rendered, setRendered] = useState<SceneChoice>(scene)
   const [mounted, setMounted] = useState(false)
   const stillHostRef = useRef<HTMLDivElement>(null)
-  const fadeEnter = useRef(false)
+  const fadeEnter = useRef(true)
 
   useEffect(() => setMounted(true), [])
 

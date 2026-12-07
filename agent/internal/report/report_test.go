@@ -213,7 +213,9 @@ func TestWebSocketFirstFrameAuthAndConfigAck(t *testing.T) {
 					"type": "ack", "ts": 1, "body": body,
 					"config_md5":           md5Value,
 					"nextWssReportAfterMs": 60000,
+					"nextWssReportAt":      61000,
 					"nextD1WriteAfterMs":   60000,
+					"serverTime":           1000,
 					"payload": map[string]any{
 						"wss_report_interval": 2,
 						"collect_interval":    2,
@@ -233,7 +235,11 @@ func TestWebSocketFirstFrameAuthAndConfigAck(t *testing.T) {
 				return
 			}
 			if frameNumber == 1 {
-				if err := writeServerFrame(buffered, []byte(`{"type":"watch","active":true,"serverId":"server-1"}`)); err != nil {
+				if err := writeServerFrame(buffered, []byte(`{"type":"watch","active":true,"serverId":"server-1","nextWssReportAt":61000,"serverTime":1000}`)); err != nil {
+					errors <- err
+					return
+				}
+				if err := writeServerFrame(buffered, []byte(`{"type":"report_now","serverId":"server-1","ts":1000}`)); err != nil {
 					errors <- err
 					return
 				}
@@ -247,8 +253,10 @@ func TestWebSocketFirstFrameAuthAndConfigAck(t *testing.T) {
 	defer server.Close()
 	client := &report.WSClient{}
 	defer client.Close()
-	wake := make(chan struct{}, 1)
+	wake := make(chan struct{}, 4)
+	watches := make(chan report.Watch, 4)
 	client.SetWakeHandler(func() { wake <- struct{}{} })
+	client.SetWatchHandler(func(instruction report.Watch) { watches <- instruction })
 	first, err := client.Send(context.Background(), server.URL, []byte(`{"id":"server-1","secret":"test-secret","metrics":{}}`), testMeta("none"))
 	if err != nil {
 		t.Fatal(err)
@@ -259,6 +267,9 @@ func TestWebSocketFirstFrameAuthAndConfigAck(t *testing.T) {
 	if string(first.Body) != body || first.NextWSReportAfter != 60*time.Second || first.NextD1WriteAfter != 60*time.Second {
 		t.Fatalf("unexpected config body or hints: body=%q next=%s d1=%s", first.Body, first.NextWSReportAfter, first.NextD1WriteAfter)
 	}
+	if !first.NextWSReportAt.Equal(time.UnixMilli(61000)) || !first.ServerTime.Equal(time.UnixMilli(1000)) {
+		t.Fatalf("unexpected absolute schedule: next=%s server=%s", first.NextWSReportAt, first.ServerTime)
+	}
 	if _, err := config.ApplyRemote(config.Default(), first.Body, first.Header.Get("X-Agent-Config-Md5")); err != nil {
 		t.Fatal(err)
 	}
@@ -266,6 +277,23 @@ func TestWebSocketFirstFrameAuthAndConfigAck(t *testing.T) {
 	case <-wake:
 	case <-time.After(time.Second):
 		t.Fatal("watch frame did not wake the client")
+	}
+	var schedule, immediate report.Watch
+	select {
+	case schedule = <-watches:
+	case <-time.After(time.Second):
+		t.Fatal("watch schedule was not delivered")
+	}
+	select {
+	case immediate = <-watches:
+	case <-time.After(time.Second):
+		t.Fatal("report_now was not delivered")
+	}
+	if schedule.Immediate || !schedule.NextReportAt.Equal(time.UnixMilli(61000)) || !schedule.ServerTime.Equal(time.UnixMilli(1000)) {
+		t.Fatalf("unexpected watch schedule: %+v", schedule)
+	}
+	if !immediate.Immediate || !immediate.NextReportAt.IsZero() || !immediate.RequestedAt.Equal(time.UnixMilli(1000)) {
+		t.Fatalf("report_now was not separate from the schedule: %+v", immediate)
 	}
 	second, err := client.Send(context.Background(), server.URL, []byte(`{"metrics":{}}`), testMeta(md5Value))
 	if err != nil {

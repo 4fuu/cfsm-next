@@ -41,24 +41,30 @@ type Agent struct {
 	gate      retryGate
 	samples   sampleBuffer
 
-	lastCollect     time.Time
-	lastMedium      time.Time
-	lastFull        time.Time
-	lastWSReport    time.Time
-	lastWSHeartbeat time.Time
-	nextWSReport    time.Time
-	lastPOSTAttempt time.Time
-	nextWSRetry     time.Time
-	wsConnected     bool
-	monthlyRX       uint64
-	monthlyTX       uint64
+	lastCollect        time.Time
+	lastMedium         time.Time
+	lastFull           time.Time
+	lastWSReport       time.Time
+	lastWSHeartbeat    time.Time
+	nextWSReport       time.Time
+	lastScheduleAt     time.Time
+	clockOffset        time.Duration
+	clockSynced        bool
+	rtt                time.Duration
+	immediateWSReport  bool
+	immediateRequestAt time.Time
+	lastPOSTAttempt    time.Time
+	nextWSRetry        time.Time
+	wsConnected        bool
+	monthlyRX          uint64
+	monthlyTX          uint64
 
 	probeMu   sync.RWMutex
 	probes    probe.Snapshot
 	ipv4      string
 	ipv6      string
 	wake      chan struct{}
-	watchWake chan struct{}
+	watchWake chan report.Watch
 	wsClosed  chan struct{}
 }
 
@@ -78,6 +84,9 @@ type reportBody struct {
 	ConfigSchema      string           `json:"config_schema,omitempty"`
 	ConfigMD5         string           `json:"config_md5,omitempty"`
 	AgentVersion      string           `json:"agent_version,omitempty"`
+	SentAt            int64            `json:"sent_at,omitempty"`
+	RTTMs             int64            `json:"rtt_ms,omitempty"`
+	ReportNowAt       int64            `json:"report_now_at,omitempty"`
 	RXCorrection      *float64         `json:"rx_correction,omitempty"`
 	TXCorrection      *float64         `json:"tx_correction,omitempty"`
 }
@@ -111,10 +120,20 @@ func Run(ctx context.Context, options Options) error {
 		http:      report.NewHTTPClient(),
 		gate:      newRetryGate(options.Now),
 		wake:      make(chan struct{}, 1),
-		watchWake: make(chan struct{}, 1),
+		watchWake: make(chan report.Watch, 1),
 		wsClosed:  make(chan struct{}, 1),
 	}
-	a.ws.SetWakeHandler(func() { signalWake(a.watchWake) })
+	a.ws.SetWakeHandler(func() { signalWake(a.wake) })
+	a.ws.SetWatchHandler(func(instruction report.Watch) {
+		select {
+		case <-a.watchWake:
+		default:
+		}
+		select {
+		case a.watchWake <- instruction:
+		default:
+		}
+	})
 	a.ws.SetCloseHandler(func() { signalWake(a.wsClosed) })
 	defer a.ws.Close()
 	a.logger.Info("agent started", "version", a.version, "connection_mode", cfg.ConnectionMode)
@@ -134,8 +153,8 @@ func (a *Agent) loop(ctx context.Context) error {
 		case <-a.wake:
 			a.tick(ctx)
 			resetTimer(timer, time.Second)
-		case <-a.watchWake:
-			a.nextWSReport = time.Time{}
+		case instruction := <-a.watchWake:
+			a.applyWatch(instruction)
 			a.tick(ctx)
 			resetTimer(timer, time.Second)
 		case <-a.wsClosed:
@@ -168,17 +187,76 @@ func (a *Agent) configSnapshot() config.Config {
 	return a.cfg
 }
 
+func (a *Agent) applyWatch(instruction report.Watch) {
+	now := a.now()
+	if !instruction.ServerTime.IsZero() && !a.clockSynced {
+		a.clockOffset = instruction.ServerTime.Sub(now)
+		a.clockSynced = true
+	}
+	if instruction.Immediate {
+		a.immediateWSReport = true
+		a.immediateRequestAt = instruction.RequestedAt
+		a.nextWSReport = now
+		return
+	}
+	if !instruction.ServerTime.IsZero() && !a.lastScheduleAt.IsZero() && !instruction.ServerTime.After(a.lastScheduleAt) {
+		return
+	}
+	if !instruction.NextReportAt.IsZero() {
+		a.nextWSReport = instruction.NextReportAt.Add(-a.clockOffset)
+		if !instruction.ServerTime.IsZero() {
+			a.lastScheduleAt = instruction.ServerTime
+		}
+	}
+}
+
+func (a *Agent) applyTiming(result report.Result, sentAt, receivedAt time.Time) {
+	if result.ServerTime.IsZero() {
+		return
+	}
+	rtt := receivedAt.Sub(sentAt)
+	if rtt <= 0 || rtt > 30*time.Second {
+		return
+	}
+	offset := result.ServerTime.Sub(sentAt) - rtt/2
+	delta := offset - a.clockOffset
+	if !a.clockSynced || delta < -5*time.Second || delta > 5*time.Second {
+		a.clockOffset = offset
+	} else {
+		a.clockOffset += delta / 3
+	}
+	a.clockSynced = true
+	a.rtt = rtt
+	if a.lastScheduleAt.IsZero() || result.ServerTime.After(a.lastScheduleAt) {
+		a.lastScheduleAt = result.ServerTime
+	}
+}
+
+func (a *Agent) nextReportTime(result report.Result, now time.Time) time.Time {
+	if !result.NextWSReportAt.IsZero() {
+		return result.NextWSReportAt.Add(-a.clockOffset)
+	}
+	if result.NextWSReportAfter > 0 {
+		return now.Add(result.NextWSReportAfter)
+	}
+	return now.Add(time.Duration(a.configSnapshot().WSSReportInterval) * time.Second)
+}
+
 func (a *Agent) tick(ctx context.Context) {
 	if a.gate.paused() {
 		return
 	}
 	now := a.now()
 	cfg := a.configSnapshot()
+	immediate := a.immediateWSReport
+	immediateAt := a.immediateRequestAt
+	a.immediateWSReport = false
+	a.immediateRequestAt = time.Time{}
 	reportInterval := time.Duration(cfg.ReportInterval) * time.Second
 	wssInterval := time.Duration(cfg.WSSReportInterval) * time.Second
 	postDue := a.lastPOSTAttempt.IsZero() || now.Sub(a.lastPOSTAttempt) >= reportInterval
-	wsDue := a.lastWSReport.IsZero() || (!a.nextWSReport.IsZero() && !now.Before(a.nextWSReport)) || (a.nextWSReport.IsZero() && now.Sub(a.lastWSReport) >= wssInterval)
-	reportDue := postDue
+	wsDue := immediate || a.lastWSReport.IsZero() || (!a.nextWSReport.IsZero() && !now.Before(a.nextWSReport)) || (a.nextWSReport.IsZero() && now.Sub(a.lastWSReport) >= wssInterval)
+	reportDue := postDue || immediate
 	if cfg.ConnectionMode == "auto" && a.wsConnected {
 		reportDue = wsDue
 	}
@@ -242,16 +320,16 @@ func (a *Agent) tick(ctx context.Context) {
 		}
 	}
 	includeAuth := !preferWS || a.ws.First()
-	body, err := a.buildBody(cfg, m, includeAuth)
+	body, err := a.buildBody(cfg, m, includeAuth, now, immediateAt)
 	if err != nil {
 		a.logger.Warn("marshal report failed", "error", err)
 		return
 	}
-	a.send(ctx, cfg, body, preferWS, now, m)
+	a.send(ctx, cfg, body, preferWS, now, m, immediateAt)
 	a.samples.clear()
 }
 
-func (a *Agent) buildBody(cfg config.Config, m metrics.Metrics, includeAuth bool) ([]byte, error) {
+func (a *Agent) buildBody(cfg config.Config, m metrics.Metrics, includeAuth bool, now, immediateAt time.Time) ([]byte, error) {
 	body := reportBody{
 		Metrics:           m,
 		Samples:           a.samples.snapshot(),
@@ -261,8 +339,13 @@ func (a *Agent) buildBody(cfg config.Config, m metrics.Metrics, includeAuth bool
 		ConfigSchema:      config.SchemaVersion,
 		ConfigMD5:         cfg.ConfigMD5,
 		AgentVersion:      a.version,
+		SentAt:            now.UnixMilli(),
+		RTTMs:             a.rtt.Milliseconds(),
 		RXCorrection:      cfg.PendingRXCorrection,
 		TXCorrection:      cfg.PendingTXCorrection,
+	}
+	if !immediateAt.IsZero() {
+		body.ReportNowAt = immediateAt.UnixMilli()
 	}
 	if includeAuth {
 		body.ID = cfg.ServerID
@@ -271,7 +354,7 @@ func (a *Agent) buildBody(cfg config.Config, m metrics.Metrics, includeAuth bool
 	return json.Marshal(body)
 }
 
-func (a *Agent) send(ctx context.Context, cfg config.Config, body []byte, preferWS bool, now time.Time, m metrics.Metrics) {
+func (a *Agent) send(ctx context.Context, cfg config.Config, body []byte, preferWS bool, now time.Time, m metrics.Metrics, immediateAt time.Time) {
 	meta := report.Meta{
 		Version:   a.version,
 		Schema:    config.SchemaVersion,
@@ -279,18 +362,18 @@ func (a *Agent) send(ctx context.Context, cfg config.Config, body []byte, prefer
 		UserAgent: cfg.UserAgent,
 	}
 	if preferWS {
+		sentAt := a.now()
 		result, err := a.ws.Send(ctx, cfg.WorkerURL, body, meta)
+		receivedAt := a.now()
 		if err == nil && result.StatusCode >= 200 && result.StatusCode < 300 {
 			a.wsConnected = true
 			a.nextWSRetry = time.Time{}
 			a.handleResult(cfg, result, m)
+			a.applyTiming(result, sentAt, receivedAt)
 			a.lastWSReport = now
 			a.lastWSHeartbeat = now
 			a.lastPOSTAttempt = now
-			a.nextWSReport = now.Add(result.NextWSReportAfter)
-			if result.NextWSReportAfter <= 0 {
-				a.nextWSReport = now.Add(time.Duration(cfg.WSSReportInterval) * time.Second)
-			}
+			a.nextWSReport = a.nextReportTime(result, receivedAt)
 			return
 		}
 		a.wsConnected = false
@@ -314,7 +397,7 @@ func (a *Agent) send(ctx context.Context, cfg config.Config, body []byte, prefer
 		}
 	}
 	if preferWS {
-		fallbackBody, err := a.buildBody(cfg, m, true)
+		fallbackBody, err := a.buildBody(cfg, m, true, now, immediateAt)
 		if err != nil {
 			a.logger.Warn("marshal fallback report failed", "error", err)
 			return

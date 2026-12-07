@@ -72,9 +72,12 @@ test('metric normalization accepts numeric strings and preserves probe states', 
 test('report validation rejects malformed bodies and wrong secrets', () => {
   assert.throws(() => parseReport(null, 'secret'), error => error instanceof Error && 'status' in error && error.status === 400);
   assert.throws(() => parseReport({ id: 'node-1', secret: 'wrong', metrics: {} }, 'secret'), error => error instanceof Error && 'status' in error && error.status === 401);
-  const report = parseReport({ id: 'node-1', secret: 'secret', metrics: { cpu: '7' } }, 'secret');
+  const report = parseReport({ id: 'node-1', secret: 'secret', metrics: { cpu: '7' }, sent_at: 1000, rtt_ms: 25, report_now_at: 900 }, 'secret');
   assert.equal(report.samples.length, 1);
   assert.equal(report.samples[0]?.metrics.cpu, 7);
+  assert.equal(report.sentAt, 1000);
+  assert.equal(report.rttMs, 25);
+  assert.equal(report.reportNowAt, 900);
 });
 
 test('agent config response echoes schema, returns MD5, then 204 on match', async () => {

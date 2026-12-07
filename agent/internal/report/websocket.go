@@ -36,12 +36,19 @@ type WSClient struct {
 	errs    chan error
 	done    chan struct{}
 	onWake  func()
+	onWatch func(Watch)
 	onClose func()
 }
 
 func (w *WSClient) SetWakeHandler(handler func()) {
 	w.mu.Lock()
 	w.onWake = handler
+	w.mu.Unlock()
+}
+
+func (w *WSClient) SetWatchHandler(handler func(Watch)) {
+	w.mu.Lock()
+	w.onWatch = handler
 	w.mu.Unlock()
 }
 
@@ -178,6 +185,15 @@ func (w *WSClient) wake() {
 	}
 }
 
+func (w *WSClient) watch(instruction Watch) {
+	w.mu.Lock()
+	handler := w.onWatch
+	w.mu.Unlock()
+	if handler != nil {
+		handler(instruction)
+	}
+}
+
 func (w *WSClient) readLoop(conn *webSocketConn, results chan Result, errs chan error, done chan struct{}) {
 	for {
 		payload, err := conn.ReadMessage()
@@ -212,6 +228,13 @@ func (w *WSClient) readLoop(conn *webSocketConn, results chan Result, errs chan 
 		case "hello", "pong":
 			continue
 		case "watch":
+			w.watch(Watch{
+				NextReportAt: timeFromMillis(firstNonZero(frame.NextWSSReportAtMS, frame.NextWSSReportAtSnake)),
+				ServerTime:   timeFromMillis(firstNonZero(frame.ServerTimeMS, frame.ServerTimeSnake)),
+			})
+			w.wake()
+		case "report_now":
+			w.watch(Watch{Immediate: true, RequestedAt: timeFromMillis(frame.TS)})
 			w.wake()
 		case "config", "remote_config":
 			w.wake()
@@ -239,7 +262,9 @@ func (w *WSClient) readLoop(conn *webSocketConn, results chan Result, errs chan 
 				Header:            headers,
 				ViaWS:             true,
 				NextWSReportAfter: durationFromMillis(firstNonZero(frame.NextWSSReportAfterMS, frame.NextWSSReportAfterSnake)),
+				NextWSReportAt:    timeFromMillis(firstNonZero(frame.NextWSSReportAtMS, frame.NextWSSReportAtSnake)),
 				NextD1WriteAfter:  durationFromMillis(firstNonZero(frame.NextD1WriteAfterMS, frame.NextD1WriteAfterSnake)),
+				ServerTime:        timeFromMillis(firstNonZero(frame.ServerTimeMS, frame.ServerTimeSnake)),
 			}
 			select {
 			case results <- result:
@@ -266,8 +291,16 @@ func durationFromMillis(value int64) time.Duration {
 	return time.Duration(value) * time.Millisecond
 }
 
+func timeFromMillis(value int64) time.Time {
+	if value <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(value)
+}
+
 type serverFrame struct {
 	Type                    string            `json:"type"`
+	TS                      int64             `json:"ts"`
 	Protocol                string            `json:"protocol"`
 	Code                    int               `json:"code"`
 	Error                   string            `json:"error"`
@@ -281,8 +314,12 @@ type serverFrame struct {
 	MD5                     string            `json:"md5"`
 	NextWSSReportAfterMS    int64             `json:"nextWssReportAfterMs"`
 	NextWSSReportAfterSnake int64             `json:"next_wss_report_after_ms"`
+	NextWSSReportAtMS       int64             `json:"nextWssReportAt"`
+	NextWSSReportAtSnake    int64             `json:"next_wss_report_at"`
 	NextD1WriteAfterMS      int64             `json:"nextD1WriteAfterMs"`
 	NextD1WriteAfterSnake   int64             `json:"next_d1_write_after_ms"`
+	ServerTimeMS            int64             `json:"serverTime"`
+	ServerTimeSnake         int64             `json:"server_time"`
 	Active                  bool              `json:"active"`
 	ServerID                string            `json:"serverId"`
 }

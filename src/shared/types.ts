@@ -315,7 +315,8 @@ export type HubFrame =
   | { type: 'tick'; ts: number; servers: LiveServer[] }
   | { type: 'batchUpdate'; ts: number; updates: Array<{ serverId: string; samples: Array<{ ts: number; data: Record<string, unknown> }> }> }
   | { type: 'presence'; ts: number; servers: Array<{ id: string; online: boolean; lastSeenTs: number }> }
-  | { type: 'watch'; ts: number; serverId: string; active: boolean; tier?: 'active' | 'hidden' | 'none' };
+  | { type: 'watch'; ts: number; serverId: string; active: boolean; tier?: 'active' | 'hidden' | 'none'; nextWssReportAt?: number; serverTime?: number }
+  | { type: 'report_now'; ts: number; serverId: string };
 
 export type ClientFrame =
   | { type: 'subscribe'; scope: 'all' }

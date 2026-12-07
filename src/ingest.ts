@@ -53,6 +53,9 @@ export interface ParsedReport {
   txCorrection?: number;
   agentVersion: string;
   correctionAck: boolean;
+  sentAt?: number;
+  rttMs?: number;
+  reportNowAt?: number;
 }
 
 export interface AgentConfigDescriptor {
@@ -238,6 +241,9 @@ export function parseReport(input: unknown, expectedSecret: string): ParsedRepor
   if (samples.length > 300) samples.splice(0, samples.length - 300);
 
   const metricsAgentVersion = isObject(input.metrics) ? input.metrics.agent_version : undefined;
+  const sentAt = numberValue(input.sent_at, 0);
+  const rttMs = numberValue(input.rtt_ms, 0);
+  const reportNowAt = numberValue(input.report_now_at, 0);
   return {
     id,
     secret,
@@ -249,6 +255,9 @@ export function parseReport(input: unknown, expectedSecret: string): ParsedRepor
     txCorrection: optionalCorrection(input.tx_correction),
     agentVersion: normalizeAgentVersion(input.agent_version ?? metricsAgentVersion),
     correctionAck,
+    sentAt: sentAt > 0 ? sentAt : undefined,
+    rttMs: rttMs > 0 && rttMs <= 60_000 ? rttMs : undefined,
+    reportNowAt: reportNowAt > 0 ? reportNowAt : undefined,
   };
 }
 
