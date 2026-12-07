@@ -5,7 +5,8 @@ import { buildAgentConfig, normalizeMetrics, parseReport, toWireSamples, updateR
 import { authorizeDataRequest, generateToken, hubViewerRequest, verifyToken } from '../src/auth.ts';
 import { runNotificationChecks, sendNotification } from '../src/notify.ts';
 import { normalizedPageUrl } from '../src/cache.ts';
-import { DEFAULT_SETTINGS, normalizeSettings } from '../src/settings.ts';
+import { DEFAULT_SETTINGS, normalizeSettings, sanitizeAdminSettings } from '../src/settings.ts';
+import { handleAdminAPI } from '../src/admin.ts';
 import { FIXTURE_SERVERS } from './fixtures.ts';
 
 test('page cache keys collapse language parameters', () => {
@@ -181,4 +182,64 @@ test('password hashes and signed session tokens verify', async () => {
   const token = await generateToken('a-secret-with-at-least-32-characters');
   assert.equal(await verifyToken(token, 'a-secret-with-at-least-32-characters'), true);
   assert.equal(await verifyToken(token, 'a-different-secret-with-32-characters'), false);
+});
+
+test('the console reads no secret it does not need, only whether each is set', () => {
+  const safe = sanitizeAdminSettings({ ...DEFAULT_SETTINGS, password: 'pbkdf2_sha256$50000$hash', app_password: 'an-app-password-of-24-chars', jwt_secret: 'signing-secret' });
+  assert.equal(safe.password, undefined);
+  assert.equal(safe.app_password, undefined);
+  assert.equal(safe.jwt_secret, undefined);
+  assert.equal(safe.password_configured, true);
+  assert.equal(safe.app_password_configured, true);
+  const bare = sanitizeAdminSettings({ ...DEFAULT_SETTINGS, password: '', app_password: '' });
+  assert.equal(bare.password_configured, false);
+  assert.equal(bare.app_password_configured, false);
+});
+
+test('the site default language keeps every language the theme has', () => {
+  assert.equal(normalizeSettings({ default_language: 'zh-TW' }).default_language, 'zh-TW');
+  assert.equal(normalizeSettings({ default_language: 'en' }).default_language, 'en');
+  assert.equal(normalizeSettings({ default_language: 'ja' }).default_language, 'auto');
+});
+
+test('changing the admin password needs the current one, a session alone is not enough', async () => {
+  const stored = JSON.stringify({ username: 'admin', password: await hashPassword('current-password') });
+  const db = {
+    prepare(sql: string) {
+      const statement = {
+        values: [] as unknown[],
+        bind(...values: unknown[]) { statement.values = values; return statement; },
+        async all() { return { results: sql.includes('FROM settings') ? [{ key: 'site_options', value: stored }] : [] }; },
+        async first() { return null; },
+        async run() { return { success: true }; },
+      };
+      return statement;
+    },
+    async batch() {},
+  } as unknown as D1Database;
+  const env = {
+    DB: db,
+    API_SECRET: 'a-secret-with-at-least-32-characters',
+    HUB: { idFromName() { return 'hub'; }, get() { return { async fetch() { return new Response('{}'); } }; } },
+  } as unknown as Parameters<typeof handleAdminAPI>[1];
+  const token = await generateToken(env.API_SECRET);
+  const call = (body: Record<string, unknown>) => handleAdminAPI(new Request('https://example.test/admin/api', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  }), env);
+
+  const missing = await call({ action: 'save_settings', settings: { password: 'new-password' } });
+  assert.equal(missing.status, 400);
+  assert.equal((await missing.json<{ error: string }>()).error, 'currentPasswordRequired');
+
+  const wrong = await call({ action: 'save_settings', settings: { password: 'new-password' }, current_password: 'not-it' });
+  assert.equal(wrong.status, 400);
+  assert.equal((await wrong.json<{ error: string }>()).error, 'currentPasswordWrong');
+
+  const unchanged = await call({ action: 'save_settings', settings: { site_title: 'Renamed' } });
+  assert.equal(unchanged.status, 200);
+
+  const right = await call({ action: 'save_settings', settings: { password: 'new-password' }, current_password: 'current-password' });
+  assert.equal(right.status, 200);
 });

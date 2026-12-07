@@ -1,25 +1,15 @@
-import { forwardRef, useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { Card } from '../glyphscape/components/ui/card.tsx'
 import { DoorIcon, RippleIcon, ServerIcon } from '../glyphscape/components/icons.tsx'
+import { Button, TextField } from './controls.tsx'
 import { t, type MessageKey } from './i18n.ts'
 import type { AdminConfirmation, AdminSection, Lang } from './types.ts'
 
+export { Button } from './controls.tsx'
+
 const LOGO = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="%23f5f4f1"/><path d="M6.5 16c4-6.5 12-8.2 18-3.8 1.5 1.2 2.7 2.5 3.5 3.8-.8 1.3-2 2.6-3.5 3.8-6 4.4-14 2.7-18-3.8Z" fill="%23c8623f"/><path d="M6.5 16 3 12M6.5 16 3 20" stroke="%23c8623f" stroke-width="2.2" stroke-linecap="round"/><circle cx="24" cy="15" r="1.3" fill="%23262523"/></svg>'
-
-const FIELD = 'h-10 w-full rounded-lg border bg-card px-3 text-base text-foreground outline-none transition-colors hover:border-ring focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive md:text-sm'
-const BUTTON = 'inline-flex h-11 cursor-pointer items-center justify-center gap-2 rounded-lg px-4 text-sm font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 sm:h-9'
-const PRIMARY = `${BUTTON} bg-primary text-primary-foreground hover:opacity-90`
-const SECONDARY = `${BUTTON} border bg-card text-foreground hover:bg-secondary`
-const QUIET = `${BUTTON} text-muted-foreground hover:bg-secondary hover:text-foreground`
-const DANGER = `${BUTTON} bg-destructive text-white hover:opacity-90 dark:text-[#1a1917]`
-
-type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'quiet' | 'danger' }
-
-export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button({ variant = 'secondary', className = '', ...props }, ref) {
-  const classes = variant === 'primary' ? PRIMARY : variant === 'quiet' ? QUIET : variant === 'danger' ? DANGER : SECONDARY
-  return <button ref={ref} type="button" className={`${classes} ${className}`} {...props} />
-})
+const SECONDARY = 'inline-flex h-11 cursor-pointer items-center justify-center gap-2 rounded-lg border bg-card px-4 text-sm font-medium whitespace-nowrap text-foreground transition-colors outline-none hover:bg-secondary focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:h-9'
 
 export function Notice({ kind, children }: { kind: 'success' | 'error'; children: ReactNode }) {
   return (
@@ -29,111 +19,6 @@ export function Notice({ kind, children }: { kind: 'success' | 'error'; children
     >
       {kind === 'error' ? <RippleIcon className="mt-0.5 size-4 shrink-0" /> : <ServerIcon className="mt-0.5 size-4 shrink-0 text-online" />}
       <div className="min-w-0 break-words">{children}</div>
-    </div>
-  )
-}
-
-export function TextField({ name, label, value, onChange, type = 'text', error, help, placeholder, autoComplete, min, max, step, required = false }: {
-  name: string
-  label: string
-  value: string
-  onChange: (value: string) => void
-  type?: 'text' | 'password' | 'number' | 'date' | 'url'
-  error?: string
-  help?: string
-  placeholder?: string
-  autoComplete?: string
-  min?: number | string
-  max?: number | string
-  step?: number | string
-  required?: boolean
-}) {
-  const id = `field-${name}`
-  const description = [error ? `${id}-error` : '', help ? `${id}-help` : ''].filter(Boolean).join(' ')
-  return (
-    <div className="min-w-0 space-y-1.5">
-      <label htmlFor={id} className="block text-sm font-medium">{label}</label>
-      <input
-        id={id}
-        name={name}
-        type={type as 'text'}
-        value={value}
-        onChange={event => onChange(event.currentTarget.value)}
-        aria-invalid={error ? true : undefined}
-        aria-describedby={description || undefined}
-        placeholder={placeholder}
-        autoComplete={autoComplete}
-        min={min}
-        max={max}
-        step={step}
-        required={required}
-        className={FIELD}
-      />
-      {help && <p id={`${id}-help`} className="text-xs leading-relaxed text-muted-foreground">{help}</p>}
-      {error && <p id={`${id}-error`} className="text-xs text-destructive">{error}</p>}
-    </div>
-  )
-}
-
-export function SelectField({ name, label, value, onChange, choices, error, help }: {
-  name: string
-  label: string
-  value: string
-  onChange: (value: string) => void
-  choices: ReadonlyArray<readonly [string, string]>
-  error?: string
-  help?: string
-}) {
-  const id = `field-${name}`
-  const description = [error ? `${id}-error` : '', help ? `${id}-help` : ''].filter(Boolean).join(' ')
-  return (
-    <div className="min-w-0 space-y-1.5">
-      <label htmlFor={id} className="block text-sm font-medium">{label}</label>
-      <select
-        id={id}
-        name={name}
-        value={value}
-        onChange={event => onChange(event.currentTarget.value)}
-        aria-invalid={error ? true : undefined}
-        aria-describedby={description || undefined}
-        className={FIELD}
-      >
-        {choices.map(([choice, text]) => <option key={choice} value={choice}>{text}</option>)}
-      </select>
-      {help && <p id={`${id}-help`} className="text-xs leading-relaxed text-muted-foreground">{help}</p>}
-      {error && <p id={`${id}-error`} className="text-xs text-destructive">{error}</p>}
-    </div>
-  )
-}
-
-export function TextareaField({ name, label, value, onChange, error, help, placeholder, rows = 4 }: {
-  name: string
-  label: string
-  value: string
-  onChange: (value: string) => void
-  error?: string
-  help?: string
-  placeholder?: string
-  rows?: number
-}) {
-  const id = `field-${name}`
-  const description = [error ? `${id}-error` : '', help ? `${id}-help` : ''].filter(Boolean).join(' ')
-  return (
-    <div className="min-w-0 space-y-1.5">
-      <label htmlFor={id} className="block text-sm font-medium">{label}</label>
-      <textarea
-        id={id}
-        name={name}
-        value={value}
-        onChange={event => onChange(event.currentTarget.value)}
-        aria-invalid={error ? true : undefined}
-        aria-describedby={description || undefined}
-        placeholder={placeholder}
-        rows={rows}
-        className={`${FIELD} h-auto min-h-24 resize-y py-2 font-mono text-xs`}
-      />
-      {help && <p id={`${id}-help`} className="text-xs leading-relaxed text-muted-foreground">{help}</p>}
-      {error && <p id={`${id}-error`} className="text-xs text-destructive">{error}</p>}
     </div>
   )
 }
@@ -225,17 +110,24 @@ export function AdminNavigation({ lang, section, screen, onNavigate }: { lang: L
   )
 }
 
+/** A page's name and what it is for, above the settings themselves. */
+export function PageHeader({ title, description, actions }: { title: string; description?: string; actions?: ReactNode }) {
+  return (
+    <header className="flex flex-wrap items-start justify-between gap-3">
+      <div className="min-w-0">
+        <h2 className="text-base font-medium">{title}</h2>
+        {description && <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{description}</p>}
+      </div>
+      {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
+    </header>
+  )
+}
+
 export function Panel({ title, description, actions, children }: { title: string; description?: string; actions?: ReactNode; children: ReactNode }) {
   return (
     <Card className="min-w-0 flex-col bg-card p-4 sm:p-6">
-      <div className="mb-5 flex flex-wrap items-start justify-between gap-3 border-b pb-4">
-        <div className="min-w-0">
-          <h2 className="text-base font-medium">{title}</h2>
-          {description && <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{description}</p>}
-        </div>
-        {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
-      </div>
-      {children}
+      <PageHeader title={title} description={description} actions={actions} />
+      <div className="mt-5 border-t pt-5">{children}</div>
     </Card>
   )
 }
@@ -300,8 +192,8 @@ export function LoginCard({ lang, siteTitle, error, expired, pending, turnstileS
         </div>
         {error && <Notice kind="error">{error}</Notice>}
         <form className="space-y-4" onSubmit={event => { event.preventDefault(); onSubmit(username, password, token) }}>
-          <TextField name="username" label={t(lang, 'username')} value={username} onChange={setUsername} autoComplete="username" required />
-          <TextField name="password" label={t(lang, 'password')} value={password} onChange={setPassword} type="password" autoComplete="current-password" required />
+          <TextField name="username" label={t(lang, 'username')} value={username} onChange={setUsername} autoComplete="username" required wide />
+          <TextField name="password" label={t(lang, 'password')} value={password} onChange={setPassword} type="password" autoComplete="current-password" required wide />
           {turnstileSiteKey && <div ref={turnstileRef} className="flex min-h-16 justify-center" />}
           <Button type="submit" variant="primary" className="w-full" disabled={pending}>{pending ? t(lang, 'saving') : t(lang, 'signIn')}</Button>
         </form>
@@ -323,7 +215,15 @@ export function ForbiddenCard({ lang }: { lang: Lang }) {
   )
 }
 
-export function ConfirmDialog({ lang, confirmation, pending, onCancel, onConfirm }: { lang: Lang; confirmation: AdminConfirmation; pending: boolean; onCancel: () => void; onConfirm: () => void }) {
+export function ConfirmDialog({ lang, title, body, confirmLabel, pending, onCancel, onConfirm }: {
+  lang: Lang
+  title: string
+  body: string
+  confirmLabel: string
+  pending: boolean
+  onCancel: () => void
+  onConfirm: () => void
+}) {
   const cancelRef = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     cancelRef.current?.focus()
@@ -331,20 +231,26 @@ export function ConfirmDialog({ lang, confirmation, pending, onCancel, onConfirm
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
   }, [onCancel, pending])
-  const one = confirmation.names.length === 1
-  const message = one
-    ? t(lang, 'confirmDeleteBody', { name: confirmation.names[0] ?? '' })
-    : t(lang, 'confirmBatchBody', { n: confirmation.names.length })
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]">
       <Card role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-body" className="w-full max-w-md flex-col gap-4 bg-popover p-6 shadow-xl">
-        <h2 id="confirm-title" className="text-base font-medium">{t(lang, 'confirmDeleteTitle')}</h2>
-        <p id="confirm-body" className="text-sm leading-relaxed text-muted-foreground">{message}</p>
+        <h2 id="confirm-title" className="text-base font-medium">{title}</h2>
+        <p id="confirm-body" className="text-sm leading-relaxed text-muted-foreground">{body}</p>
         <div className="flex flex-col-reverse gap-2 pt-1 min-[420px]:flex-row min-[420px]:justify-end">
           <Button ref={cancelRef} variant="secondary" onClick={onCancel} disabled={pending}>{t(lang, 'cancel')}</Button>
-          <Button variant="danger" onClick={onConfirm} disabled={pending}>{pending ? t(lang, 'saving') : t(lang, 'confirmDeleteAction')}</Button>
+          <Button variant="danger" onClick={onConfirm} disabled={pending}>{pending ? t(lang, 'saving') : confirmLabel}</Button>
         </div>
       </Card>
     </div>
   )
+}
+
+/** The dialog a destructive or discarding action needs, with the wording its caller already has. */
+export function confirmationText(lang: Lang, confirmation: AdminConfirmation): { title: string; body: string; confirmLabel: string } {
+  const one = confirmation.names.length === 1
+  return {
+    title: t(lang, 'confirmDeleteTitle'),
+    body: one ? t(lang, 'confirmDeleteBody', { name: confirmation.names[0] ?? '' }) : t(lang, 'confirmBatchBody', { n: confirmation.names.length }),
+    confirmLabel: t(lang, 'confirmDeleteAction'),
+  }
 }

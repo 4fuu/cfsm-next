@@ -1,20 +1,24 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { AdminApiError, adminRequest, errorMessage } from './api.ts'
+import { DataTransfer } from './DataTransfer.tsx'
 import { messageText, t } from './i18n.ts'
 import { useLiveServers } from './live.ts'
+import { NotificationSettings } from './NotificationSettings.tsx'
 import { InstallCommand, ServerList } from './ServerList.tsx'
 import type { ServerForm } from './ServerForm.tsx'
-import type { DataTransfer, Notifications, SiteSettings, Usage } from './SettingsForms.tsx'
+import { changedCount, settingsPayload, validateSettings, withoutSecrets } from './settings.ts'
+import { SiteSettings } from './SiteSettings.tsx'
+import type { UsageSettings } from './UsageSettings.tsx'
 import { createServerDraft, serverPayload, type AdminApiResponse, type AdminPageState, type AdminSection, type AdminSettings, type Lang, type ServerDraft } from './types.ts'
-import { AdminNavigation, AdminShell, Button, ConfirmDialog, ForbiddenCard, LoginCard, Notice, Panel } from './ui.tsx'
+import { AdminNavigation, AdminShell, Button, ConfirmDialog, confirmationText, ForbiddenCard, LoginCard, Notice, PageHeader, Panel } from './ui.tsx'
 
 export interface AdminFormComponents {
   ServerForm: typeof ServerForm
   SiteSettings: typeof SiteSettings
-  Notifications: typeof Notifications
+  NotificationSettings: typeof NotificationSettings
   DataTransfer: typeof DataTransfer
-  Usage: typeof Usage
+  UsageSettings: typeof UsageSettings
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -46,6 +50,8 @@ function fieldForError(message: string): string | undefined {
     'invalid reset_day': 'reset_day',
     invalidTrafficCorrection: 'rx_correction',
     invalidAppPassword: 'app_password',
+    currentPasswordRequired: 'current_password',
+    currentPasswordWrong: 'current_password',
     turnstileKeysRequired: 'turnstile_site_key',
     passwordRequired: 'password',
     'Server not found': 'name',
@@ -53,14 +59,11 @@ function fieldForError(message: string): string | undefined {
   return aliases[message]
 }
 
-function settingsPayload(settings: AdminSettings): AdminSettings {
-  const payload = { ...settings }
-  delete payload.password_configured
-  return payload
-}
-
 export function AdminAppCore({ state, forms, loadLocale }: { state: AdminPageState; forms: AdminFormComponents; loadLocale?: (lang: Lang) => Promise<void> }) {
-  const [page, setPage] = useState(state)
+  const [page, setPage] = useState<AdminPageState>(() => ({ ...state, settings: withoutSecrets(state.settings) }))
+  const [baseline, setBaseline] = useState<AdminSettings>(() => withoutSecrets(state.settings))
+  const [draftBaseline, setDraftBaseline] = useState('')
+  const [leave, setLeave] = useState<(() => void) | null>(null)
   const servers = useLiveServers(page.auth === 'authenticated', page.servers)
   const patch = (next: Partial<AdminPageState>) => setPage(current => ({ ...current, ...next }))
   const changeLang = (lang: Lang) => {
@@ -69,14 +72,28 @@ export function AdminAppCore({ state, forms, loadLocale }: { state: AdminPageSta
   }
   const ServerFormComponent = forms.ServerForm
   const SiteSettingsComponent = forms.SiteSettings
-  const NotificationsComponent = forms.Notifications
+  const NotificationSettingsComponent = forms.NotificationSettings
   const DataTransferComponent = forms.DataTransfer
-  const UsageComponent = forms.Usage
+  const UsageSettingsComponent = forms.UsageSettings
+
+  const dirtyCount = changedCount(page.settings, baseline)
+  const draftDirty = page.draft ? JSON.stringify(page.draft) !== draftBaseline : false
+  const hasChanges = dirtyCount > 0 || draftDirty
+  // Read at the moment of the click, not of the render that attached the handler.
+  const changed = useRef(false)
+  changed.current = hasChanges
 
   useEffect(() => {
     document.documentElement.lang = page.lang === 'zh' ? 'zh-CN' : page.lang
     document.title = `${t(page.lang, 'admin')} · ${page.siteTitle}`
   }, [page.lang, page.siteTitle])
+
+  useEffect(() => {
+    if (!hasChanges) return
+    const onBeforeUnload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [hasChanges])
 
   const handleError = (error: unknown, action: string) => {
     const message = errorMessage(error)
@@ -123,10 +140,12 @@ export function AdminAppCore({ state, forms, loadLocale }: { state: AdminPageSta
         adminRequest({ action: 'list' }),
         adminRequest({ action: 'get_settings' }),
       ])
+      const fresh = withoutSecrets(settings.settings ?? page.settings)
+      setBaseline(fresh)
       setPage(current => ({
         ...current,
         servers: list.servers ?? [],
-        settings: settings.settings ?? current.settings,
+        settings: fresh,
         apiSecret: settings.api_secret ?? current.apiSecret,
         pending: null,
       }))
@@ -135,17 +154,44 @@ export function AdminAppCore({ state, forms, loadLocale }: { state: AdminPageSta
     }
   }
 
-  const logout = () => run('logout', { action: 'logout' }, () => {
-    setPage(current => ({ ...current, auth: 'anonymous', screen: 'console', section: 'servers', servers: [], apiSecret: undefined, draft: null, editingId: null, selectedIds: [], confirmation: null, notice: null }))
-  })
+  /** Leaving with unsaved work asks first; confirming drops the changes and then goes. */
+  const guard = (action: () => void) => { if (changed.current) setLeave(() => action); else action() }
+  const leaveNow = () => {
+    const action = leave
+    setLeave(null)
+    setPage(current => ({ ...current, settings: baseline, fieldErrors: {}, notice: null }))
+    action?.()
+  }
 
-  const navigate = (section: AdminSection) => patch({ section, screen: 'console', draft: null, editingId: null, fieldErrors: {}, notice: null, confirmation: null })
-  const addServer = () => patch({ section: 'servers', screen: 'server-form', editingId: null, draft: createServerDraft(), fieldErrors: {}, notice: null })
+  const logout = () => guard(() => run('logout', { action: 'logout' }, () => {
+    const anonymous = withoutSecrets(state.settings)
+    setBaseline(anonymous)
+    setDraftBaseline('')
+    setPage(current => ({ ...current, auth: 'anonymous', screen: 'console', section: 'servers', servers: [], settings: anonymous, apiSecret: undefined, draft: null, editingId: null, selectedIds: [], confirmation: null, notice: null }))
+  }))
+
+  const navigate = (section: AdminSection) => guard(() => patch({ section, screen: 'console', draft: null, editingId: null, fieldErrors: {}, notice: null, confirmation: null }))
+  const openDraft = (draft: ServerDraft, editingId: string | null) => {
+    setDraftBaseline(JSON.stringify(draft))
+    patch({ section: 'servers', screen: 'server-form', editingId, draft, fieldErrors: {}, notice: null })
+  }
+  const addServer = () => guard(() => openDraft(createServerDraft(), null))
   const editServer = (id: string) => {
     const server = servers.find(item => item.id === id)
-    if (!server) return
-    patch({ section: 'servers', screen: 'server-form', editingId: id, draft: createServerDraft(server), fieldErrors: {}, notice: null })
+    if (server) guard(() => openDraft(createServerDraft(server), id))
   }
+  const cancelServer = () => guard(() => patch({ screen: 'console', draft: null, editingId: null, fieldErrors: {}, notice: null }))
+
+  const changeSettings = (settings: AdminSettings) => setPage(current => {
+    const fieldErrors = { ...current.fieldErrors }
+    for (const key of Object.keys(settings)) if (JSON.stringify(settings[key]) !== JSON.stringify(current.settings[key])) delete fieldErrors[key]
+    return { ...current, settings, fieldErrors }
+  })
+  const changeDraft = (draft: ServerDraft) => setPage(current => {
+    const fieldErrors = { ...current.fieldErrors }
+    if (current.draft) for (const key of Object.keys(draft) as (keyof ServerDraft)[]) if (draft[key] !== current.draft[key]) delete fieldErrors[key]
+    return { ...current, draft, fieldErrors }
+  })
 
   const saveServer = () => {
     const draft = page.draft
@@ -162,6 +208,7 @@ export function AdminAppCore({ state, forms, loadLocale }: { state: AdminPageSta
       const saved = list.servers?.find(server => server.id === (normalized.id ?? result.id))
       const nextDraft = createServerDraft(saved)
       if (!saved && result.id) nextDraft.id = result.id
+      setDraftBaseline(JSON.stringify(nextDraft))
       setPage(current => ({
         ...current,
         servers: list.servers ?? [],
@@ -231,21 +278,35 @@ export function AdminAppCore({ state, forms, loadLocale }: { state: AdminPageSta
   }
 
   const saveSettings = () => {
-    void run('save_settings', { action: 'save_settings', settings: settingsPayload(page.settings) }, () => {
-      setPage(current => ({ ...current, settings: { ...current.settings, password: '', app_password: '' }, notice: { kind: 'success', message: 'settingsSaved' } }))
+    const errors = validateSettings(page.settings, baseline)
+    if (Object.keys(errors).length > 0) {
+      patch({ fieldErrors: errors, notice: { kind: 'error', message: 'saveFailed' } })
+      return
+    }
+    // The current password proves the session's owner; it travels beside the settings, never among them.
+    const currentPassword = String(page.settings.current_password ?? '')
+    void run('save_settings', { action: 'save_settings', settings: settingsPayload(page.settings, baseline), ...(currentPassword ? { current_password: currentPassword } : {}) }, async () => {
+      let fresh: AdminSettings | undefined
+      let secret: string | undefined
+      try {
+        const result = await adminRequest({ action: 'get_settings' })
+        fresh = result.settings
+        secret = result.api_secret
+      } catch {
+        // The save itself stands; the form keeps what was sent.
+      }
+      const next = withoutSecrets(fresh ?? page.settings)
+      setBaseline(next)
+      setPage(current => ({ ...current, settings: next, apiSecret: secret ?? current.apiSecret, notice: { kind: 'success', message: 'settingsSaved' } }))
     })
   }
 
-  const saveTheme = () => {
-    void run('save_theme_options', { action: 'save_theme_options', theme_options: page.settings.theme_options ?? {} }, result => {
-      setPage(current => ({ ...current, settings: { ...current.settings, theme_options: result.theme_options ?? current.settings.theme_options ?? {} }, notice: { kind: 'success', message: 'themeSaved' } }))
-    })
-  }
+  const discardSettings = () => patch({ settings: baseline, fieldErrors: {}, notice: null })
 
   const testNotification = () => {
     const keys = ['tg_bot_token', 'tg_chat_id', 'notification_webhook_enabled', 'notification_webhook_url', 'notification_webhook_method', 'notification_webhook_format', 'notification_webhook_headers', 'notification_webhook_body', 'notification_template', 'notification_timezone', 'notification_language', 'expire_notification_time']
     const payload: Record<string, unknown> = { action: 'send_test_notification' }
-    for (const key of keys) payload[key] = page.settings[key]
+    for (const key of keys) if (page.settings[key] !== undefined) payload[key] = page.settings[key]
     void run('send_test_notification', payload, () => patch({ notice: { kind: 'success', message: 'testSent' } }))
   }
 
@@ -267,11 +328,11 @@ export function AdminAppCore({ state, forms, loadLocale }: { state: AdminPageSta
     try {
       parsed = JSON.parse(json)
     } catch {
-      patch({ notice: { kind: 'error', message: 'invalidSettings' } })
+      patch({ notice: { kind: 'error', message: 'importInvalidJson' } })
       return
     }
     if (!isObject(parsed)) {
-      patch({ notice: { kind: 'error', message: 'invalidSettings' } })
+      patch({ notice: { kind: 'error', message: 'importInvalidJson' } })
       return
     }
     const importServers = Array.isArray(parsed.servers) ? parsed.servers : []
@@ -281,19 +342,27 @@ export function AdminAppCore({ state, forms, loadLocale }: { state: AdminPageSta
       return
     }
     void run('import_servers', { action: 'import_servers', servers: importServers, ...(importSettings ? { settings: importSettings } : {}) }, async result => {
-      const list = await adminRequest({ action: 'list' })
+      const [list, settings] = await Promise.all([adminRequest({ action: 'list' }), adminRequest({ action: 'get_settings' })])
+      const fresh = withoutSecrets(settings.settings ?? page.settings)
       const imported = result.imported ?? 0
       const skipped = result.skipped ?? 0
+      setBaseline(fresh)
       setPage(current => ({
         ...current,
         servers: list.servers ?? [],
+        settings: fresh,
         notice: { kind: 'success', message: imported > 0 ? 'serversImported' : 'noServersImported', ...(skipped > 0 ? { detail: t(current.lang, 'skipped', { n: skipped }) } : {}) },
       }))
     })
   }
 
   const queryUsage = () => {
-    void run('d1_usage', { action: 'd1_usage', cloudflare_account_id: page.settings.cloudflare_account_id ?? '', cloudflare_token: page.settings.cloudflare_token ?? '' }, result => {
+    const payload: Record<string, unknown> = { action: 'd1_usage' }
+    const account = String(page.settings.cloudflare_account_id ?? '').trim()
+    const token = String(page.settings.cloudflare_token ?? '').trim()
+    if (account) payload.cloudflare_account_id = account
+    if (token) payload.cloudflare_token = token
+    void run('d1_usage', payload, result => {
       patch({ d1Usage: result.usage ?? null, notice: { kind: 'success', message: 'd1UsageQueried' } })
     })
   }
@@ -301,6 +370,18 @@ export function AdminAppCore({ state, forms, loadLocale }: { state: AdminPageSta
   const errors = Object.fromEntries(Object.entries(page.fieldErrors ?? {}).map(([key, value]) => [key, messageText(page.lang, value)]))
   const editingServer = page.editingId ? servers.find(server => server.id === page.editingId) : undefined
   const turnstileRequired = page.settings.turnstile_enabled === 'true' || page.settings.turnstile_enabled === true || page.settings.turnstile_login_enabled === 'true' || page.settings.turnstile_login_enabled === true
+  const settingsProps = {
+    lang: page.lang,
+    settings: page.settings,
+    baseline,
+    errors,
+    pending: page.pending === 'save_settings',
+    notice: page.notice ?? null,
+    dirtyCount,
+    onChange: changeSettings,
+    onSave: saveSettings,
+    onDiscard: discardSettings,
+  }
 
   if (page.auth === 'forbidden') {
     return <AdminShell lang={page.lang} siteTitle={page.siteTitle} logoUrl={page.logoUrl} footer={page.footer} version={page.version} section={page.section} screen={page.screen} authenticated={false} onNavigate={navigate} onLang={changeLang} onLogout={logout}><ForbiddenCard lang={page.lang} /></AdminShell>
@@ -318,18 +399,19 @@ export function AdminAppCore({ state, forms, loadLocale }: { state: AdminPageSta
   if (page.screen === 'server-form') {
     const draft = page.draft ?? createServerDraft()
     panel = (
-      <Panel title={`${t(page.lang, page.editingId ? 'editServer' : 'addServer')}${editingServer ? ` · ${editingServer.name}` : ''}`}>
-        <ServerFormComponent lang={page.lang} draft={draft} errors={errors} pending={page.pending === 'edit' || page.pending === 'add'} host={page.host} apiSecret={page.apiSecret} server={editingServer} onChange={draft => patch({ draft, fieldErrors: {} })} onSubmit={saveServer} onCancel={() => patch({ screen: 'console', draft: null, editingId: null, fieldErrors: {} })} />
-      </Panel>
+      <div className="space-y-4">
+        <PageHeader title={`${t(page.lang, page.editingId ? 'editServer' : 'addServer')}${editingServer ? ` · ${editingServer.name}` : ''}`} description={t(page.lang, page.editingId ? 'editServerHelp' : 'addServerHelp')} />
+        <ServerFormComponent lang={page.lang} draft={draft} errors={errors} pending={page.pending === 'edit' || page.pending === 'add'} dirty={draftDirty} notice={page.notice ?? null} host={page.host} apiSecret={page.apiSecret} server={editingServer} settings={page.settings} onChange={changeDraft} onSubmit={saveServer} onCancel={cancelServer} />
+      </div>
     )
   } else if (page.section === 'site') {
-    panel = <Panel title={t(page.lang, 'settings')}><SiteSettingsComponent lang={page.lang} settings={page.settings} errors={errors} pending={page.pending ?? null} onChange={settings => patch({ settings, fieldErrors: {} })} onSave={saveSettings} onSaveTheme={saveTheme} /></Panel>
+    panel = <SiteSettingsComponent {...settingsProps} />
   } else if (page.section === 'notifications') {
-    panel = <Panel title={t(page.lang, 'notifications')}><NotificationsComponent lang={page.lang} settings={page.settings} errors={errors} pending={page.pending ?? null} onChange={settings => patch({ settings, fieldErrors: {} })} onSave={saveSettings} onTest={testNotification} /></Panel>
+    panel = <NotificationSettingsComponent {...settingsProps} servers={servers} testPending={page.pending === 'send_test_notification'} onTest={testNotification} />
   } else if (page.section === 'data') {
-    panel = <Panel title={t(page.lang, 'data')}><DataTransferComponent lang={page.lang} pending={page.pending ?? null} onExport={exportServers} onImport={importServers} /></Panel>
+    panel = <DataTransferComponent lang={page.lang} pending={page.pending ?? null} servers={servers} onExport={exportServers} onImport={importServers} />
   } else if (page.section === 'usage') {
-    panel = <Panel title={t(page.lang, 'usageTitle')}><UsageComponent lang={page.lang} settings={page.settings} usage={page.d1Usage} pending={page.pending ?? null} onChange={settings => patch({ settings })} onQuery={queryUsage} /></Panel>
+    panel = <UsageSettingsComponent {...settingsProps} usage={page.d1Usage} queryPending={page.pending === 'd1_usage'} onQuery={queryUsage} />
   } else {
     panel = (
       <Panel title={t(page.lang, 'servers')} description={`${t(page.lang, 'online')} ${servers.filter(server => server.is_online).length} / ${servers.length}`} actions={<Button variant="primary" onClick={addServer}>{t(page.lang, 'addServer')}</Button>}>
@@ -345,13 +427,14 @@ export function AdminAppCore({ state, forms, loadLocale }: { state: AdminPageSta
         <div className="flex flex-wrap items-end justify-between gap-3 pt-2">
           <div><p className="text-xs text-muted-foreground">{page.siteTitle}</p><h1 className="mt-1 text-2xl font-semibold">{t(page.lang, 'admin')}</h1></div>
         </div>
-        {page.notice && <Notice kind={page.notice.kind}>{messageText(page.lang, page.notice.message)}{page.notice.detail ? ` ${page.notice.detail}` : ''}</Notice>}
+        {page.notice && page.screen === 'console' && page.section === 'servers' && <Notice kind={page.notice.kind}>{messageText(page.lang, page.notice.message)}{page.notice.detail ? ` ${page.notice.detail}` : ''}</Notice>}
         <div className="grid min-w-0 gap-4 lg:grid-cols-[12rem_minmax(0,1fr)] lg:items-start">
           <AdminNavigation lang={page.lang} section={page.section} screen={page.screen} onNavigate={navigate} />
           <div className="min-w-0">{panel}</div>
         </div>
       </section>
-      {page.confirmation && <ConfirmDialog lang={page.lang} confirmation={page.confirmation} pending={page.pending === 'delete' || page.pending === 'batch_delete'} onCancel={closeConfirmation} onConfirm={confirmDelete} />}
+      {page.confirmation && <ConfirmDialog lang={page.lang} {...confirmationText(page.lang, page.confirmation)} pending={page.pending === 'delete' || page.pending === 'batch_delete'} onCancel={closeConfirmation} onConfirm={confirmDelete} />}
+      {leave && <ConfirmDialog lang={page.lang} title={t(page.lang, 'unsavedTitle')} body={t(page.lang, 'unsavedBody')} confirmLabel={t(page.lang, 'discardAndLeave')} pending={false} onCancel={() => setLeave(null)} onConfirm={leaveNow} />}
     </AdminShell>
   )
 }

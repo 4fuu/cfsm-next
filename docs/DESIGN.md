@@ -63,14 +63,30 @@ dashboard. It is denser than the dashboard; density comes from the theme's spaci
 
 - Same header, same content column, same card recipe, same button pair, same focus ring.
 - A left navigation rail at ≥1024 and a horizontal, scrollable section list on a phone.
-- Forms: one column, labels above fields, a 40px field height, help text under the field,
-  an error under the field it belongs to, submit and cancel together at the end.
+- **A settings page is a tablist of views and one save.** Each view is a few titled
+  groups, and a group is a card whose rows are divided by hairlines. A tab that holds an
+  unsaved change carries a dot, and the save bar, pinned to the bottom of the window,
+  counts them. The console sends only the settings that changed, so a save cannot
+  overwrite a field nobody touched or clear a secret nobody entered.
+- **A control suits its value**: a switch for what is on or off, a segmented control for
+  two to five choices, a select for more, a number field with its unit inside the box, a
+  masked field with a show button for a secret, chips for a set, a form per item for a list
+  of rules. Nothing that is on or off is a dropdown, and nothing with a fixed set of
+  choices is free text.
+- **A setting that depends on another appears or goes quiet with it**: the Turnstile keys
+  with Turnstile, a webhook's fields with the webhook, the latency options with latency.
+- **A row is its name and help on the left and its control on the right from `sm` up**,
+  and stacks on a phone; a long control (a text area) sits under its name at every width.
+  Every control is 44px tall on a phone and 40px from `sm` up.
+- **Leaving with unsaved changes asks first**, and a failed save opens the view that holds
+  the field the error belongs to and puts the cursor on it.
 - Tables: 48px rows, numbers right-aligned, actions in the last column and reachable by
   keyboard; on a phone a row becomes a card.
 - **States that must look finished**: login, wrong password, session expired, forbidden,
   server list with servers, server list empty, add server, edit server, a field
-  validation error, settings saved, save failed, notification test sent, notification
-  test failed, destructive confirmation.
+  validation error, settings saved, save failed, unsaved changes, the discard
+  confirmation, notification test sent, notification test failed, destructive
+  confirmation.
 
 ## 8. Performance budget
 

@@ -133,7 +133,10 @@ export const ADMIN_DEMO_STATES: Record<string, AdminPageState> = {
   'field-error': { ...authenticated, servers: DEMO_SERVERS, screen: 'server-form', draft: { ...createServerDraft(), name: '' }, fieldErrors: { name: 'invalidServerName' } },
   'settings-saved': { ...authenticated, servers: DEMO_SERVERS, section: 'site', notice: { kind: 'success', message: 'settingsSaved' } },
   'save-failed': { ...authenticated, servers: DEMO_SERVERS, section: 'site', notice: { kind: 'error', message: 'saveFailed' } },
-  'notification-sent': { ...authenticated, servers: DEMO_SERVERS, section: 'notifications', notice: { kind: 'success', message: 'testSent' } },
-  'notification-failed': { ...authenticated, servers: DEMO_SERVERS, section: 'notifications', notice: { kind: 'error', message: 'testNotificationFailed: Webhook returned 500' } },
+  'notification-sent': { ...authenticated, servers: DEMO_SERVERS, section: 'notifications', settings: { ...authenticated.settings, notification_webhook_enabled: 'true' }, notice: { kind: 'success', message: 'testSent' } },
+  'notification-failed': { ...authenticated, servers: DEMO_SERVERS, section: 'notifications', settings: { ...authenticated.settings, notification_webhook_enabled: 'true' }, notice: { kind: 'error', message: 'testNotificationFailed: Webhook returned 500' } },
+  notifications: { ...authenticated, servers: DEMO_SERVERS, section: 'notifications' },
+  usage: { ...authenticated, servers: DEMO_SERVERS, section: 'usage' },
+  transfer: { ...authenticated, servers: DEMO_SERVERS, section: 'data' },
   'destructive-confirmation': { ...authenticated, servers: DEMO_SERVERS, confirmation: { ids: [DEMO_SERVERS[1]!.id], names: [DEMO_SERVERS[1]!.name] } },
 }

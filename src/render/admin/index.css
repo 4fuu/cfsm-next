@@ -1,2 +1,4 @@
 @import "../glyphscape/base.css";
 @source ".";
+/* The console draws the theme's own Card, Badge and Skeleton; their classes are scanned here. */
+@source "../glyphscape/components/ui";

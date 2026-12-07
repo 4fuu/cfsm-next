@@ -1,5 +1,6 @@
 import type { SiteConfig, SysConfig, ThemeOptions } from './shared/types.ts';
 import type { SettingsValues } from './ingest.ts';
+import { DEFAULT_NOTIFICATION_TEMPLATE, DEFAULT_NOTIFICATION_WEBHOOK_BODY } from './shared/notify.ts';
 
 export const SITE_FIELDS = [
   'auto_discovery', 'is_public', 'show_price', 'show_expire', 'show_tf', 'show_three_net_details',
@@ -23,8 +24,7 @@ export const APPEARANCE_FIELDS = [
 
 export const DEFAULT_HISTORY_RETENTION_DAYS = 30;
 export const DEFAULT_HISTORY_MAX_MB = 500;
-export const DEFAULT_NOTIFICATION_WEBHOOK_BODY = '{\n  "title": "{{emoji}} {{event}}",\n  "content": "{{notification}}"\n}';
-export const DEFAULT_NOTIFICATION_TEMPLATE = '{{emoji}}【CF Server Monitor】{{event}}\n\n{{message}}\n\n{{time}}';
+export { DEFAULT_NOTIFICATION_TEMPLATE, DEFAULT_NOTIFICATION_WEBHOOK_BODY };
 
 export const DEFAULT_SETTINGS: SettingsValues = {
   site_title: 'CF Server Monitor',
@@ -175,7 +175,7 @@ export function normalizeSettings(input: SettingsValues): SettingsValues {
   result.latency_window = normalizeLatencyWindow(result.latency_window);
   result.display_mode = ['bar', 'ring', 'table'].includes(String(result.display_mode)) ? String(result.display_mode) : 'bar';
   result.preferred_theme = ['auto', 'dark', 'light'].includes(String(result.preferred_theme)) ? String(result.preferred_theme) : 'auto';
-  result.default_language = ['auto', 'zh', 'en'].includes(String(result.default_language)) ? String(result.default_language) : 'auto';
+  result.default_language = ['auto', 'zh', 'zh-TW', 'en'].includes(String(result.default_language)) ? String(result.default_language) : 'auto';
   result.app_password = String(result.app_password ?? '').trim();
   result.ua = String(result.ua ?? 'cfsm').trim().slice(0, 100) || 'cfsm';
   return result;
@@ -256,9 +256,14 @@ export async function saveSettings(db: D1Database, updates: SettingsValues): Pro
   return loadSettings(db);
 }
 
+/** What the console may read: no secret it does not need, and a flag for each one that is set. */
 export function sanitizeAdminSettings(settings: SettingsValues): SettingsValues {
-  const { jwt_secret: _jwtSecret, password, ...safe } = settings;
-  return { ...safe, password_configured: Boolean(String(password ?? '').trim()) };
+  const { jwt_secret: _jwtSecret, password, app_password, ...safe } = settings;
+  return {
+    ...safe,
+    password_configured: Boolean(String(password ?? '').trim()),
+    app_password_configured: Boolean(String(app_password ?? '').trim()),
+  };
 }
 
 export function siteConfigFromSettings(settings: SettingsValues, authorized: boolean, verified: boolean, turnstileVerified: string | null): SiteConfig {

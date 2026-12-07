@@ -271,6 +271,13 @@ export async function handleAdminAPI(request: Request, env: Env): Promise<Respon
       const updates = data.settings;
       if (!String(settings.password || '').trim() && !String(updates.password || '').trim()) return error('passwordRequired', 400);
       if ((updates.turnstile_enabled === 'true' || updates.turnstile_enabled === true || updates.turnstile_login_enabled === 'true' || updates.turnstile_login_enabled === true) && (!String(updates.turnstile_site_key || settings.turnstile_site_key || '').trim() || !String(updates.turnstile_secret_key || settings.turnstile_secret_key || '').trim())) return error('turnstileKeysRequired', 400);
+      if (updates.password !== undefined && String(updates.password).trim()) {
+        // A session alone must not be enough to take the account over: the current password is checked again.
+        const current = text(data.current_password);
+        if (!current) return error('currentPasswordRequired', 400);
+        const result = await validateCredentials(String(settings.username || 'admin'), current, env, settings);
+        if (!result.valid) return error('currentPasswordWrong', 400);
+      }
       if (updates.app_password !== undefined) {
         const checked = validateAppPassword(updates.app_password);
         if (!checked.valid) return error('invalidAppPassword', 400);

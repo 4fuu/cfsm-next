@@ -56,11 +56,14 @@ describe('admin server rendering', () => {
     expect(html).toContain('Add the first server')
   })
 
-  it('renders add and edit server forms', () => {
+  it('renders the add form on its first view and the edit form with its install command', () => {
     const add = markup('add')
     expect(add).toContain('Add server')
     expect(add).toContain('name="name"')
-    expect(add).toContain('name="collect_interval"')
+    expect(add).toContain('role="tablist"')
+    expect(add).toContain('id="tab-agent"')
+    expect(add).toContain('aria-controls="panel-agent"')
+    expect(add).not.toContain('name="collect_interval"')
     const edit = markup('edit')
     expect(edit).toContain('Edit server · Hong Kong 01')
     expect(edit).toContain('value="Hong Kong 01"')
@@ -86,15 +89,43 @@ describe('admin server rendering', () => {
     expect(failed).toContain('Could not save.')
   })
 
-  it('renders notification test success and failure', () => {
+  it('gives a switch to what is on or off and a radio group to what has a few choices', () => {
+    const html = markup('settings-saved')
+    expect(html).toContain('name="is_public" type="button" role="switch" aria-checked="true"')
+    expect(html).toContain('name="default_language"')
+    expect(html).toContain('role="radiogroup"')
+    expect(html).not.toContain('<select id="field-is_public"')
+    expect(html).toContain('disabled')
+    expect(markup('usage')).toContain('No unsaved changes')
+  })
+
+  it('renders the notification channels, with the webhook fields only when it is on', () => {
     const sent = markup('notification-sent')
     expect(sent).toContain('role="status"')
     expect(sent).toContain('Test notification sent.')
     expect(sent).toContain('name="notification_webhook_url"')
+    expect(sent).toContain('name="tg_bot_token" type="password"')
     const failed = markup('notification-failed')
     expect(failed).toContain('role="alert"')
     expect(failed).toContain('Test notification failed.')
     expect(failed).toContain('Webhook returned 500')
+    const off = markup('notifications')
+    expect(off).toContain('Enable webhook')
+    expect(off).not.toContain('name="notification_webhook_url"')
+  })
+
+  it('renders import and export with a preview of what is not there yet', () => {
+    const html = markup('transfer')
+    expect(html).toContain('Export')
+    expect(html).toContain('2 servers right now.')
+    expect(html).toContain('Nothing to import yet.')
+    expect(html).toContain('disabled')
+  })
+
+  it('renders the usage page without a result', () => {
+    const html = markup('usage')
+    expect(html).toContain('Cloudflare Account ID')
+    expect(html).toContain('No usage queried yet.')
   })
 
   it('renders the destructive confirmation as a modal dialog', () => {

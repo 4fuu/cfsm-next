@@ -200,6 +200,9 @@ the page depends on the session (admin) or the site is private. JSON under `/api
 - Admin: username + PBKDF2-SHA256 password in settings; login returns a signed session
   token in an `HttpOnly; Secure; SameSite=Lax` cookie `cfsm_auth`, 7 days. The
   `Authorization: Bearer <token>` header is also accepted, for scripts.
+- `get_settings` returns no password and no app password, only `password_configured` and
+  `app_password_configured`. `save_settings` changes the password only with a matching
+  `current_password` beside the settings, and accepts `zh-TW` as `default_language`.
 - App password: `X-App-Password` header, read-only access to data routes.
 - Turnstile: optional, same bypass list as the old project (`/api/ws`, `/update`, app
   password, and `/api/config` without a token).

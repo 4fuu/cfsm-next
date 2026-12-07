@@ -7,8 +7,47 @@ export type AdminAuthState = 'anonymous' | 'authenticated' | 'expired' | 'forbid
 export type AdminSection = 'servers' | 'site' | 'notifications' | 'data' | 'usage'
 export type AdminScreen = 'console' | 'server-form'
 
+/** The theme's own options, as `glyphscape/lib/config.ts` reads them: booleans are booleans, choices are strings. */
+export interface AdminThemeOptions {
+  notice?: string
+  footer?: string
+  color_mode?: string
+  show_summary?: boolean
+  show_globe?: boolean
+  show_toolbar?: boolean
+  show_groups?: boolean
+  show_price?: boolean
+  show_cost?: boolean
+  primary_currency?: string
+  live_rates?: boolean
+  show_ping?: boolean
+  ping_probes?: string
+  ping_style?: string
+  empty_ping_mode?: string
+  ping_layout?: string
+  hero_peak?: string
+  pond?: boolean
+  scene?: string
+  pond_feed?: boolean
+  pond_fish?: string
+  [key: string]: unknown
+}
+
+/** One resource alert rule, as `src/notify.ts` reads it. */
+export interface AdminResourceRule {
+  id: string
+  name?: string
+  metric: string
+  threshold: number
+  servers?: string[]
+  intervalMinutes?: number
+  mode?: string
+  [key: string]: unknown
+}
+
 export interface AdminSettings {
   site_title?: string
+  favicon?: string
   is_public?: string | boolean
   display_mode?: string
   preferred_theme?: string
@@ -20,6 +59,15 @@ export interface AdminSettings {
   password?: string
   password_configured?: boolean
   app_password?: string
+  app_password_configured?: boolean
+  custom_ct?: string
+  custom_cu?: string
+  custom_cm?: string
+  custom_bd?: string
+  node_1?: string
+  node_2?: string
+  node_3?: string
+  node_4?: string
   custom_ct_name?: string
   custom_cu_name?: string
   custom_cm_name?: string
@@ -44,6 +92,8 @@ export interface AdminSettings {
   expire_notification_time?: string | number
   resource_alert_rules?: unknown
   traffic_alert_threshold?: string | number
+  show_price?: string | boolean
+  show_tf?: string | boolean
   turnstile_enabled?: string | boolean
   turnstile_login_enabled?: string | boolean
   turnstile_site_key?: string
@@ -53,7 +103,7 @@ export interface AdminSettings {
   frontend_ws_timeout_minutes?: string | number
   wss_report_enabled?: string | boolean
   wss_report_hours?: unknown
-  theme_options?: Record<string, unknown>
+  theme_options?: AdminThemeOptions
   [key: string]: unknown
 }
 
@@ -98,6 +148,20 @@ export interface AdminNotice {
   kind: 'success' | 'error'
   message: string
   detail?: string
+}
+
+export interface SettingsPageProps {
+  lang: Lang
+  settings: AdminSettings
+  /** The settings as last loaded or saved; a page marks what differs from it. */
+  baseline: AdminSettings
+  errors: Record<string, string>
+  pending: boolean
+  notice: AdminNotice | null
+  dirtyCount: number
+  onChange: (settings: AdminSettings) => void
+  onSave: () => void
+  onDiscard: () => void
 }
 
 export interface AdminConfirmation {
