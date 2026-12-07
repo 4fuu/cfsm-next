@@ -151,24 +151,29 @@ func (a *Agent) loop(ctx context.Context) error {
 			a.logger.Info("agent stopped")
 			return nil
 		case <-a.wake:
-			a.tick(ctx)
-			resetTimer(timer, time.Second)
 		case instruction := <-a.watchWake:
 			a.applyWatch(instruction)
-			a.tick(ctx)
-			resetTimer(timer, time.Second)
 		case <-a.wsClosed:
 			a.wsConnected = false
 			a.lastWSHeartbeat = time.Time{}
 			a.nextWSReport = time.Time{}
 			a.lastPOSTAttempt = time.Time{}
-			a.tick(ctx)
-			resetTimer(timer, time.Second)
 		case <-timer.C:
-			a.tick(ctx)
-			resetTimer(timer, time.Second)
+		}
+		a.tick(ctx)
+		resetTimer(timer, a.tickDelay())
+	}
+}
+
+// The loop ticks at least once a second to collect samples, and wakes at a
+// scheduled WebSocket report when that comes sooner.
+func (a *Agent) tickDelay() time.Duration {
+	if a.wsConnected && !a.nextWSReport.IsZero() {
+		if until := a.nextWSReport.Sub(a.now()); until > 0 && until < time.Second {
+			return until
 		}
 	}
+	return time.Second
 }
 
 func resetTimer(timer *time.Timer, delay time.Duration) {
@@ -185,6 +190,14 @@ func (a *Agent) configSnapshot() config.Config {
 	a.cfgMu.RLock()
 	defer a.cfgMu.RUnlock()
 	return a.cfg
+}
+
+const reportTolerance = 5 * time.Millisecond
+
+// The loop's timer aims at the slot, so a wall clock that trails the timer by
+// microseconds must not cost a whole tick; at most reportTolerance is sent early.
+func (a *Agent) reportSlotReached(now time.Time) bool {
+	return !a.nextWSReport.IsZero() && !now.Add(reportTolerance).Before(a.nextWSReport)
 }
 
 func (a *Agent) applyWatch(instruction report.Watch) {
@@ -255,7 +268,7 @@ func (a *Agent) tick(ctx context.Context) {
 	reportInterval := time.Duration(cfg.ReportInterval) * time.Second
 	wssInterval := time.Duration(cfg.WSSReportInterval) * time.Second
 	postDue := a.lastPOSTAttempt.IsZero() || now.Sub(a.lastPOSTAttempt) >= reportInterval
-	wsDue := immediate || a.lastWSReport.IsZero() || (!a.nextWSReport.IsZero() && !now.Before(a.nextWSReport)) || (a.nextWSReport.IsZero() && now.Sub(a.lastWSReport) >= wssInterval)
+	wsDue := immediate || a.lastWSReport.IsZero() || a.reportSlotReached(now) || (a.nextWSReport.IsZero() && now.Sub(a.lastWSReport) >= wssInterval)
 	reportDue := postDue || immediate
 	if cfg.ConnectionMode == "auto" && a.wsConnected {
 		reportDue = wsDue
