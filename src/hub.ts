@@ -654,7 +654,9 @@ export class Hub extends DurableObject<Env> {
       }
     } catch (error) {
       const status = error instanceof IngestError ? error.status : 500;
-      this.send(ws, { type: 'error', code: status, error: error instanceof Error ? error.message : 'Ingest failed' });
+      const message = error instanceof Error ? error.message : 'Ingest failed';
+      console.warn('[agent] report failed', status, message);
+      this.send(ws, { type: 'error', code: status, error: message });
       ws.close(status === 401 ? 1008 : 1011, status === 404 ? 'Server not found' : 'Report rejected');
     }
   }
