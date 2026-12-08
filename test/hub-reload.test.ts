@@ -422,8 +422,8 @@ test('active agents receive aligned absolute report times using measured latency
   assert.equal(typeof first.nextWssReportAt, 'number');
   assert.equal(typeof second.nextWssReportAt, 'number');
   assert.ok(Math.abs((first.nextWssReportAt as number) - (second.nextWssReportAt as number)) <= 220);
-  assert.ok((first.nextWssReportAfterMs as number) > 50 && (first.nextWssReportAfterMs as number) <= 2_000);
-  assert.ok((second.nextWssReportAfterMs as number) > 50 && (second.nextWssReportAfterMs as number) <= 2_000);
+  assert.ok((first.nextWssReportAfterMs as number) > 50 && (first.nextWssReportAfterMs as number) <= 2_200);
+  assert.ok((second.nextWssReportAfterMs as number) > 50 && (second.nextWssReportAfterMs as number) <= 2_200);
 });
 
 test('an authenticated agent socket resumes after the Hub hibernates', async () => {
@@ -631,19 +631,20 @@ test('fast report hints follow the browser subscription for that server', async 
   await agentMessage(ws, { kind: 'agent', authenticated: false, schema: 7, md5: '00' }, message);
   let ack = sent.map((frame) => JSON.parse(frame) as Record<string, unknown>).find((frame) => frame.type === 'ack');
   assert.ok((ack?.nextWssReportAt as number) > (ack?.serverTime as number));
-  assert.ok((ack?.nextWssReportAfterMs as number) > 50 && (ack?.nextWssReportAfterMs as number) <= 300_000);
+  // The scheduler adds up to MAX_REPORT_LEAD_MS + REPORT_PHASE_WINDOW_MS on top of the tier interval.
+  assert.ok((ack?.nextWssReportAfterMs as number) > 50 && (ack?.nextWssReportAfterMs as number) <= 300_200);
   ids = ['reported'];
   sent.length = 0;
   await agentMessage(ws, { kind: 'agent', authenticated: false, schema: 7, md5: '00' }, message);
   ack = sent.map((frame) => JSON.parse(frame) as Record<string, unknown>).find((frame) => frame.type === 'ack');
   assert.ok((ack?.nextWssReportAt as number) > (ack?.serverTime as number));
-  assert.ok((ack?.nextWssReportAfterMs as number) > 50 && (ack?.nextWssReportAfterMs as number) <= 2_000);
+  assert.ok((ack?.nextWssReportAfterMs as number) > 50 && (ack?.nextWssReportAfterMs as number) <= 2_200);
   active = false;
   sent.length = 0;
   await agentMessage(ws, { kind: 'agent', authenticated: false, schema: 7, md5: '00' }, message);
   ack = sent.map((frame) => JSON.parse(frame) as Record<string, unknown>).find((frame) => frame.type === 'ack');
   assert.ok((ack?.nextWssReportAt as number) > (ack?.serverTime as number));
-  assert.ok((ack?.nextWssReportAfterMs as number) > 50 && (ack?.nextWssReportAfterMs as number) <= 30_000);
+  assert.ok((ack?.nextWssReportAfterMs as number) > 50 && (ack?.nextWssReportAfterMs as number) <= 30_200);
 });
 
 test('a report with top-level metrics and fast samples keeps the full figures', async () => {
