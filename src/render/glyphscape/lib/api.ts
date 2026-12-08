@@ -9,7 +9,7 @@ import type {
   SysConfig
 } from '@/types/cfsm'
 import type { SiteConfigEntry } from './cfsmApi'
-import { fetchAllServers, fetchServerDetail } from './cfsmApi'
+import { fetchAllServers, fetchServerDetail, fetchSpeedWindow } from './cfsmApi'
 import { CfsmWsManager, mergeServerMetrics, preserveLiveLatencyWindow } from './cfsmWs'
 import { serverToNode } from './cfsmAdapter'
 import { tk } from './i18n'
@@ -105,11 +105,90 @@ export function groupsOf(nodes: Pick<Node, 'group'>[]): string[] {
 }
 
 export const SPEED_WINDOW = 10 * 60_000
+/** Stored samples are bucketed to this width when they seed the live window, so servers sum per bucket. */
+export const SPEED_BUCKET = 60_000
 type Speeds = Map<string, { rx: number; tx: number }>
 export const speedHistory: { at: number; speeds: Speeds }[] = []
+/** Spans that hold no data (socket down, page frozen, a hole in storage), so the line breaks instead of bridging. */
+export const speedGaps: { from: number; to: number }[] = []
 
 function trimSpeeds(now: number) {
   while (speedHistory.length && speedHistory[0].at < now - SPEED_WINDOW) speedHistory.shift()
+  while (speedGaps.length && speedGaps[0].to < now - SPEED_WINDOW) speedGaps.shift()
+}
+
+export function recordSpeedGap(from: number, to: number) {
+  if (!(to > from)) return
+  speedGaps.push({ from, to })
+  normalizeGaps()
+}
+
+/** Gaps arrive out of order (stored holes seed after live outages), so merge by position, not arrival. */
+function normalizeGaps() {
+  speedGaps.sort((left, right) => left.from - right.from || left.to - right.to)
+  for (let i = speedGaps.length - 1; i > 0; i--) {
+    const previous = speedGaps[i - 1]!
+    const current = speedGaps[i]!
+    if (current.from <= previous.to) {
+      previous.to = Math.max(previous.to, current.to)
+      speedGaps.splice(i, 1)
+    }
+  }
+}
+
+export interface SpeedSeed {
+  id: string
+  points: ReadonlyArray<{ ts: number; rx: number; tx: number }>
+}
+
+/** Seeds the live window from stored samples once per page load; live samples keep appending after it. */
+export function seedSpeedHistory(seeds: readonly SpeedSeed[], gaps: ReadonlyArray<{ from: number; to: number }> = [], now = Date.now()) {
+  const buckets = new Map<number, { at: number; speeds: Speeds }>()
+  for (const seed of seeds) {
+    for (const point of seed.points) {
+      if (!Number.isFinite(point.ts) || point.ts <= 0) continue
+      const key = Math.floor(point.ts / SPEED_BUCKET)
+      let bucket = buckets.get(key)
+      if (!bucket) {
+        bucket = { at: point.ts, speeds: new Map() }
+        buckets.set(key, bucket)
+      }
+      bucket.at = Math.max(bucket.at, point.ts)
+      bucket.speeds.set(seed.id, { rx: point.rx, tx: point.tx })
+    }
+  }
+  for (const [key, bucket] of [...buckets.entries()].sort((left, right) => left[0] - right[0])) {
+    // A bucket the live feed already covers stays as the live feed drew it.
+    if (speedHistory.some(entry => Math.floor(entry.at / SPEED_BUCKET) === key)) continue
+    speedHistory.push({ at: bucket.at, speeds: bucket.speeds })
+  }
+  speedHistory.sort((left, right) => left.at - right.at)
+  for (const gap of gaps) speedGaps.push({ from: gap.from, to: gap.to })
+  normalizeGaps()
+  trimSpeeds(now)
+}
+
+/** Splits a throughput line where the span between two samples crosses a hole. */
+export function speedSegments<T extends { at: number }>(history: readonly T[], gaps: readonly { from: number; to: number }[] = speedGaps): T[][] {
+  const out: T[][] = []
+  let run: T[] = []
+  for (let i = 0; i < history.length; i++) {
+    run.push(history[i]!)
+    const next = history[i + 1]
+    const broken = next !== undefined && gaps.some(gap => {
+      const previous = history[i]!.at
+      if (previous <= gap.from && next.at >= gap.to) return true
+      // Storage floors sample times to the minute while open samples keep exact
+      // milliseconds, so a hole's edge can land seconds inside a neighbour.
+      const overlap = Math.min(next.at, gap.to) - Math.max(previous, gap.from)
+      return overlap >= (next.at - previous) / 2
+    })
+    if (next === undefined || broken) {
+      out.push(run)
+      run = []
+    }
+  }
+  return out
 }
 
 export function sample(nodes: Node[], at = Date.now()) {
@@ -245,6 +324,8 @@ export function useCfsmNodes({
   const previousNodesRef = useRef<Map<string, Node>>(new Map((initialNodes ?? []).map((node) => [node.id, node])))
   const wsManagerRef = useRef<CfsmWsManager | null>(null)
   const configByBaseRef = useRef<Map<string, SiteConfig | null>>(new Map())
+  const gapFrom = useRef<number | null>(null)
+  const backfilled = useRef(false)
 
   useEffect(() => {
     const m = new Map<string, SiteConfig | null>()
@@ -304,6 +385,32 @@ export function useCfsmNodes({
     return nextServers
   }, [ready, primaryConfig, onAuthError, onTurnstileError, commitServers])
 
+  // The live window starts empty on a fresh page; seed it once from stored
+  // samples after first paint so the ten-minute curve is not a blank wait.
+  useEffect(() => {
+    if (!ready || backfilled.current) return
+    const list = serversRef.current
+    if (list.length === 0) return
+    backfilled.current = true
+    const bases = new Set(list.map(server => server._apiBase || ''))
+    void (async () => {
+      const seeds: SpeedSeed[] = []
+      const gaps: { from: number; to: number }[] = []
+      await Promise.all(Array.from(bases).map(async (baseUrl) => {
+        const turnstile = Boolean(configByBaseRef.current.get(baseUrl)?.turnstile_enabled)
+        const result = await fetchSpeedWindow(baseUrl, turnstile)
+        if (!result.data) return
+        for (const window of result.data.servers) {
+          seeds.push({ id: window.id, points: window.points })
+          gaps.push(...window.gaps)
+        }
+      }))
+      if (seeds.length === 0) return
+      seedSpeedHistory(seeds, gaps)
+      commitServers(serversRef.current)
+    })()
+  }, [ready, commitServers])
+
   // The manager is built once and keeps its callbacks, so they read the latest
   // versions from here rather than the ones in scope when it was built.
   const latest = useRef({ commitServers, loadSnapshot, onWsTimeout })
@@ -333,7 +440,15 @@ export function useCfsmNodes({
         onVisibilityRestored: () => {
           void latest.current.loadSnapshot()
         },
-        onStatusChange: (conn) => setWsConnected(conn)
+        onStatusChange: (conn) => {
+          if (!conn) {
+            gapFrom.current ??= Date.now()
+          } else if (gapFrom.current !== null) {
+            recordSpeedGap(gapFrom.current, Date.now())
+            gapFrom.current = null
+          }
+          setWsConnected(conn)
+        }
       })
     }
 

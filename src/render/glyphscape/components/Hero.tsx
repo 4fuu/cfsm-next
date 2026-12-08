@@ -3,7 +3,7 @@ import { InIcon, OutIcon } from "@/components/icons"
 
 import { daysLeft, deployed } from "@/components/NodeCard"
 import { Regions } from "@/components/Regions"
-import { evenGrain, SPEED_WINDOW, throughput, type Node } from "@/lib/api"
+import { evenGrain, SPEED_WINDOW, speedSegments, throughput, type Node } from "@/lib/api"
 import { monthly, remaining, sum, type Rates } from "@/lib/cost"
 import { mediaQuery, pageHidden } from "@/lib/browser"
 import { bytes, money, pair, pct, percent, rate } from "@/lib/format"
@@ -70,9 +70,10 @@ function Wake({ ids }: { ids: string[] }) {
   const top = Math.max(...history.flatMap((s) => [s.rx, s.tx]), 1)
   const end = history[history.length - 1].at
   type P = [number, number][]
-  const points = (pick: (s: { rx: number; tx: number }) => number): P =>
-    history.map((s) => [Math.max(0, 100 - ((end - s.at) / SPEED_WINDOW) * 100), 38 - (pick(s) / top) * 34])
+  const project = (run: typeof history, pick: (s: { rx: number; tx: number }) => number): P =>
+    run.map((s) => [Math.max(0, 100 - ((end - s.at) / SPEED_WINDOW) * 100), 38 - (pick(s) / top) * 34])
   const curve = (p: P) => {
+    if (p.length < 2) return ''
     let d = `M${p[0][0]},${p[0][1]}`
     for (let i = 0; i < p.length - 1; i++) {
       const [p0, p1, p2, p3] = [p[i - 1] ?? p[i], p[i], p[i + 1], p[i + 2] ?? p[i + 1]]
@@ -83,8 +84,12 @@ function Wake({ ids }: { ids: string[] }) {
     }
     return d
   }
-  const area = (p: P) => `${curve(p)} L100,40 L${p[0][0]},40 Z`
-  const rx = points((s) => s.rx), tx = points((s) => s.tx)
+  const area = (p: P) => `${curve(p)} L${p[p.length - 1][0]},40 L${p[0][0]},40 Z`
+  const runs = speedSegments(history)
+  const rx = runs.map((run) => project(run, (s) => s.rx))
+  const tx = runs.map((run) => project(run, (s) => s.tx))
+  const dots = (projected: P[], color: string) =>
+    projected.filter((p) => p.length === 1).map((p, i) => <circle key={i} cx={p[0][0]} cy={p[0][1]} r={1.3} fill={color} />)
   return (
     <div className="mt-4">
       <svg viewBox="0 0 100 40" preserveAspectRatio="none" className="h-10 w-full sm:h-14" aria-hidden>
@@ -98,10 +103,12 @@ function Wake({ ids }: { ids: string[] }) {
             <stop offset="1" stopColor="var(--tx)" stopOpacity="0" />
           </linearGradient>
         </defs>
-        <path d={area(rx)} fill="url(#wake-rx)" />
-        <path d={area(tx)} fill="url(#wake-tx)" />
-        <path d={curve(rx)} fill="none" stroke="var(--rx)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
-        <path d={curve(tx)} fill="none" stroke="var(--tx)" strokeWidth={1.5} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
+        {rx.map((p, i) => p.length > 1 && <path key={`a${i}`} d={area(p)} fill="url(#wake-rx)" />)}
+        {tx.map((p, i) => p.length > 1 && <path key={`a${i}`} d={area(p)} fill="url(#wake-tx)" />)}
+        {rx.map((p, i) => p.length > 1 && <path key={`c${i}`} d={curve(p)} fill="none" stroke="var(--rx)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />)}
+        {tx.map((p, i) => p.length > 1 && <path key={`c${i}`} d={curve(p)} fill="none" stroke="var(--tx)" strokeWidth={1.5} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />)}
+        {dots(rx, 'var(--rx)')}
+        {dots(tx, 'var(--tx)')}
       </svg>
       <div className="mt-1 flex justify-between text-[11px] text-muted-foreground">
         <span>{t("十分钟窗口")}</span>

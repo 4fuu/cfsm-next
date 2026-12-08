@@ -239,6 +239,30 @@ export async function fetchServerHistory(
   return { ...result, data: historyResponseToRows(result.data) }
 }
 
+export interface SpeedWindow {
+  id: string
+  points: Array<{ ts: number; rx: number; tx: number }>
+  gaps: Array<{ from: number; to: number }>
+}
+
+/** The fleet's stored ten-minute rate window, for seeding the live throughput curve. */
+export async function fetchSpeedWindow(baseUrl: string, turnstileEnabled: boolean, options: RequestOptions = {}) {
+  return httpRequest<{ servers: SpeedWindow[] }>(
+    'GET',
+    baseUrl,
+    '/api/speed',
+    undefined,
+    {
+      includeAuth: true,
+      includeTurnstile: turnstileEnabled,
+      includeTurnstileToken: turnstileEnabled,
+      includeTurnstileVerified: turnstileEnabled,
+      timeoutMs: 20000,
+      ...options
+    }
+  )
+}
+
 export async function saveThemeOptions(
   themeOptions: GlyphscapeThemeOptions,
   turnstileEnabled: boolean,

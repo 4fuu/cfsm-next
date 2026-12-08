@@ -168,6 +168,17 @@ remains for compatibility; current clients use coalesced `batchUpdate` frames an
 `presence` changes. `watch` tells an agent which reporting tier applies to its server
 and when its next report is due.
 
+The status page's ten-minute throughput window is client-side: live samples append to
+it, and once per page load, after first paint, the client seeds it from `GET /api/speed`,
+which returns every visible server's stored ten-minute raw rate window (the same raw
+tier the detail page's 10m range reads) with its holes. Samples are bucketed to one
+minute so several servers sum per bucket; a bucket the live feed already covers stays
+as the live feed drew it. The route follows `/api/servers` access rules, so anonymous
+visitors of a public site can seed too, while `/api/history` stays login-only. Spans
+with no data break the curve instead of bridging it: the socket's down/up transitions
+record an outage span, a frozen page records one on resume, and the seeded `gaps` join
+them.
+
 ### Browser → Worker HTTP
 
 | Route | Method | Returns |
@@ -178,6 +189,7 @@ and when its next report is due.
 | `/api/config` | GET | `SiteConfig` JSON (same fields as the old project) |
 | `/api/servers` | GET | `{servers, stats, regionStats, sysConfig}` JSON, for scripts and the old theme |
 | `/api/server?id=` | GET | one `Server` JSON |
+| `/api/speed` | GET | `{servers:[{id, points:[{ts, rx, tx}], gaps}]}` JSON: the stored ten-minute rate window of every visible server, for seeding the live throughput curve |
 | `/api/history?id=&hours=` | GET | `{id, hours, step, points:[...], resolution}` JSON |
 | `/api/history/all` | GET | same shape as the old project for compatibility |
 | `/api/ws` | GET | WebSocket |

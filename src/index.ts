@@ -353,6 +353,25 @@ export default {
       return json({ ...server, sysConfig: sysConfigFromSettings(settings) }, 200, dataCache(settings, access.authorized));
     }
 
+    if (url.pathname === '/api/speed') {
+      const access = await authorizeDataRequest(request, env, settings);
+      if (access.response) return access.response;
+      const { servers: all } = await hubState(env);
+      const servers = access.authorized ? all : all.filter(server => server.is_hidden !== '1');
+      const now = Date.now();
+      const hours = HISTORY_RANGES[0]!.hours;
+      const windows = await Promise.all(servers.map(async (server) => {
+        const open = await hubHistoryServer(env, server.id, now - hours * 3_600_000, now);
+        const history = await loadHistory(env, { id: server.id, hours, now, open: open.points });
+        return {
+          id: server.id,
+          points: history.points.map(point => ({ ts: point.ts, rx: point.net_in_speed ?? 0, tx: point.net_out_speed ?? 0 })),
+          gaps: history.gaps,
+        };
+      }));
+      return json({ servers: windows }, 200, dataCache(settings, access.authorized));
+    }
+
     if (url.pathname === '/api/history' || url.pathname === '/api/history/all') {
       const access = await authorizeDataRequest(request, env, settings, { requireAuthorized: true });
       if (access.response) return access.response;
