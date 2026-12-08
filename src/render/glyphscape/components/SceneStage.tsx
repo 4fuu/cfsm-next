@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "re
 import { Pond } from "@/components/Pond"
 import { Realm } from "@/components/Realm"
 import type { SceneChoice } from "@/components/ThemeMenu"
-import { FADE } from "@/lib/palette"
+import { FADE, SCENE_ENTER_EASE, SCENE_ENTER_FROM, SCENE_ENTER_MS } from "@/lib/palette"
 import type { Fish } from "@/lib/pond"
 
 const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)")
@@ -63,7 +63,7 @@ export function SceneStage({ hostRef, scene, feed, fish, paused = false }: {
     fadeEnter.current = false
     const frame = requestAnimationFrame(() => {
       const canvas = hostRef.current?.querySelector<HTMLCanvasElement>("canvas.pond, canvas.realm")
-      canvas?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: FADE, easing: EASE })
+      canvas?.animate([{ opacity: SCENE_ENTER_FROM }, { opacity: 1 }], { duration: SCENE_ENTER_MS, easing: SCENE_ENTER_EASE })
     })
     return () => cancelAnimationFrame(frame)
   }, [hostRef, mounted, rendered])

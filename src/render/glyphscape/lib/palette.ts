@@ -29,6 +29,17 @@ const motionReduced = () => (reduced ??= matchMedia("(prefers-reduced-motion: re
 /** How long the blend takes; index.css's `.palette-fade` matches it. */
 export const FADE = 560
 
+/**
+ * How long a lazily loaded scene takes to appear. The first pond or realm the
+ * page paints is new to the eye, not a change between two known states, so it
+ * eases in slowly from a low opacity: the pixel scene surfaces out of the paper
+ * instead of flashing. The cross-fade between scenes keeps FADE.
+ */
+export const SCENE_ENTER_MS = 1600
+/** The starting opacity of that entrance, and its ease: quick to register, long to settle. */
+export const SCENE_ENTER_FROM = 0.12
+export const SCENE_ENTER_EASE = "cubic-bezier(0.16, 0.4, 0.3, 1)"
+
 type Point = { x: number; y: number }
 
 let fading: ReturnType<typeof setTimeout> | undefined
