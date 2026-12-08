@@ -88,28 +88,38 @@ function Wake({ ids }: { ids: string[] }) {
   const runs = speedSegments(history)
   const rx = runs.map((run) => project(run, (s) => s.rx))
   const tx = runs.map((run) => project(run, (s) => s.tx))
+  // The svg stretches its viewBox non-uniformly, so a circle drawn inside it
+  // becomes a lens; single-sample markers live in pixel space above it instead.
   const dots = (projected: P[], color: string) =>
-    projected.filter((p) => p.length === 1).map((p, i) => <circle key={i} cx={p[0][0]} cy={p[0][1]} r={1.3} fill={color} />)
+    projected.filter((p) => p.length === 1).map((p, i) => (
+      <span
+        key={i}
+        className="absolute size-[5px] -translate-x-1/2 -translate-y-1/2 rounded-full"
+        style={{ left: `${p[0][0]}%`, top: `${(p[0][1] / 40) * 100}%`, background: color }}
+      />
+    ))
   return (
     <div className="mt-4">
-      <svg viewBox="0 0 100 40" preserveAspectRatio="none" className="h-10 w-full sm:h-14" aria-hidden>
-        <defs>
-          <linearGradient id="wake-rx" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stopColor="var(--rx)" stopOpacity="0.28" />
-            <stop offset="1" stopColor="var(--rx)" stopOpacity="0" />
-          </linearGradient>
-          <linearGradient id="wake-tx" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stopColor="var(--tx)" stopOpacity="0.2" />
-            <stop offset="1" stopColor="var(--tx)" stopOpacity="0" />
-          </linearGradient>
-        </defs>
-        {rx.map((p, i) => p.length > 1 && <path key={`a${i}`} d={area(p)} fill="url(#wake-rx)" />)}
-        {tx.map((p, i) => p.length > 1 && <path key={`a${i}`} d={area(p)} fill="url(#wake-tx)" />)}
-        {rx.map((p, i) => p.length > 1 && <path key={`c${i}`} d={curve(p)} fill="none" stroke="var(--rx)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />)}
-        {tx.map((p, i) => p.length > 1 && <path key={`c${i}`} d={curve(p)} fill="none" stroke="var(--tx)" strokeWidth={1.5} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />)}
+      <div className="relative">
+        <svg viewBox="0 0 100 40" preserveAspectRatio="none" className="h-10 w-full sm:h-14" aria-hidden>
+          <defs>
+            <linearGradient id="wake-rx" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="var(--rx)" stopOpacity="0.28" />
+              <stop offset="1" stopColor="var(--rx)" stopOpacity="0" />
+            </linearGradient>
+            <linearGradient id="wake-tx" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="var(--tx)" stopOpacity="0.2" />
+              <stop offset="1" stopColor="var(--tx)" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          {rx.map((p, i) => p.length > 1 && <path key={`a${i}`} d={area(p)} fill="url(#wake-rx)" />)}
+          {tx.map((p, i) => p.length > 1 && <path key={`a${i}`} d={area(p)} fill="url(#wake-tx)" />)}
+          {rx.map((p, i) => p.length > 1 && <path key={`c${i}`} d={curve(p)} fill="none" stroke="var(--rx)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />)}
+          {tx.map((p, i) => p.length > 1 && <path key={`c${i}`} d={curve(p)} fill="none" stroke="var(--tx)" strokeWidth={1.5} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />)}
+        </svg>
         {dots(rx, 'var(--rx)')}
         {dots(tx, 'var(--tx)')}
-      </svg>
+      </div>
       <div className="mt-1 flex justify-between text-[11px] text-muted-foreground">
         <span>{t("十分钟窗口")}</span>
         <span className="inline-flex items-center gap-3">
