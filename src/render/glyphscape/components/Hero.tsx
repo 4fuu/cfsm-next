@@ -3,7 +3,7 @@ import { InIcon, OutIcon } from "@/components/icons"
 
 import { daysLeft, deployed } from "@/components/NodeCard"
 import { Regions } from "@/components/Regions"
-import { evenGrain, SPEED_WINDOW, speedSegments, throughput, type Node } from "@/lib/api"
+import { evenGrain, SPEED_MIN_SPAN, SPEED_WINDOW, speedSegments, throughput, type Node } from "@/lib/api"
 import { monthly, remaining, sum, type Rates } from "@/lib/cost"
 import { mediaQuery, pageHidden } from "@/lib/browser"
 import { bytes, money, pair, pct, percent, rate } from "@/lib/format"
@@ -69,9 +69,13 @@ function Wake({ ids }: { ids: string[] }) {
   }
   const top = Math.max(...history.flatMap((s) => [s.rx, s.tx]), 1)
   const end = history[history.length - 1].at
+  // The time axis stretches: a short history fills the whole row, and the scale
+  // widens with it until it settles on the ten-minute window. Below a minute two
+  // samples seconds apart would fill the row with one zigzag.
+  const span = Math.min(SPEED_WINDOW, Math.max(end - history[0].at, SPEED_MIN_SPAN))
   type P = [number, number][]
   const project = (run: typeof history, pick: (s: { rx: number; tx: number }) => number): P =>
-    run.map((s) => [Math.max(0, 100 - ((end - s.at) / SPEED_WINDOW) * 100), 38 - (pick(s) / top) * 34])
+    run.map((s) => [Math.max(0, 100 - ((end - s.at) / span) * 100), 38 - (pick(s) / top) * 34])
   const curve = (p: P) => {
     if (p.length < 2) return ''
     let d = `M${p[0][0]},${p[0][1]}`
@@ -88,14 +92,15 @@ function Wake({ ids }: { ids: string[] }) {
   const runs = speedSegments(history)
   const rx = runs.map((run) => project(run, (s) => s.rx))
   const tx = runs.map((run) => project(run, (s) => s.tx))
-  // The svg stretches its viewBox non-uniformly, so a circle drawn inside it
-  // becomes a lens; single-sample markers live in pixel space above it instead.
-  const dots = (projected: P[], color: string) =>
+  // The svg stretches its viewBox non-uniformly, so a marker drawn inside it
+  // becomes a lens. An isolated sample is a short stroke in pixel space instead,
+  // the width of the line it stands in for, so it reads as part of the curve.
+  const marks = (projected: P[], color: string, dashed: boolean) =>
     projected.filter((p) => p.length === 1).map((p, i) => (
       <span
         key={i}
-        className="absolute size-[5px] -translate-x-1/2 -translate-y-1/2 rounded-full"
-        style={{ left: `${p[0][0]}%`, top: `${(p[0][1] / 40) * 100}%`, background: color }}
+        className={`absolute h-0 w-1.5 -translate-x-1/2 -translate-y-1/2 ${dashed ? 'border-t-[1.5px] border-dashed' : 'border-t-[1.5px]'}`}
+        style={{ left: `${p[0][0]}%`, top: `${(p[0][1] / 40) * 100}%`, borderColor: color }}
       />
     ))
   return (
@@ -117,11 +122,11 @@ function Wake({ ids }: { ids: string[] }) {
           {rx.map((p, i) => p.length > 1 && <path key={`c${i}`} d={curve(p)} fill="none" stroke="var(--rx)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />)}
           {tx.map((p, i) => p.length > 1 && <path key={`c${i}`} d={curve(p)} fill="none" stroke="var(--tx)" strokeWidth={1.5} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />)}
         </svg>
-        {dots(rx, 'var(--rx)')}
-        {dots(tx, 'var(--tx)')}
+        {marks(rx, 'var(--rx)', false)}
+        {marks(tx, 'var(--tx)', true)}
       </div>
       <div className="mt-1 flex justify-between text-[11px] text-muted-foreground">
-        <span>{t("十分钟窗口")}</span>
+        <span>{span >= SPEED_WINDOW ? t("十分钟窗口") : span < 90_000 ? t("近 {n} 秒", { n: Math.round(span / 1000) }) : t("近 {n} 分钟", { n: Math.round(span / 60_000) })}</span>
         <span className="inline-flex items-center gap-3">
           <span className="inline-flex items-center gap-1"><span className="h-0.5 w-3 rounded-full bg-rx" />{t("下行")}</span>
           <span className="inline-flex items-center gap-1"><span className="h-0 w-3 border-t-[1.5px] border-dashed border-tx" />{t("上行")}</span>

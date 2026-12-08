@@ -110,6 +110,8 @@ export function groupsOf(nodes: Pick<Node, 'group'>[]): string[] {
 }
 
 export const SPEED_WINDOW = 10 * 60_000
+/** The time axis never shows less than this, so two samples seconds apart do not fill the row. */
+export const SPEED_MIN_SPAN = 60_000
 /** Stored samples are bucketed to this width when they seed the live window, so servers sum per bucket. */
 export const SPEED_BUCKET = 60_000
 type Speeds = Map<string, { rx: number; tx: number }>
