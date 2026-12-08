@@ -69,8 +69,10 @@ class ObjectStorage {
     catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
 
+  readonly alarms: number[] = [];
+
   async getAlarm() { return null; }
-  async setAlarm() {}
+  async setAlarm(at: number) { this.alarms.push(at); }
 }
 
 async function loadHub() {
@@ -715,7 +717,7 @@ test('a server deleted in the admin console is no longer written by the Hub', as
 
   const body = await (await hub.fetch(new Request('https://hub/state'))).json() as { servers: Array<{ id: string }> };
   assert.deepEqual(body.servers.map((server) => server.id), ['kept']);
-  const written = db.db.prepare('SELECT DISTINCT server_id FROM checkpoints').all() as Array<{ server_id: string }>;
+  const written = db.db.prepare('SELECT DISTINCT server_id FROM sample_chunks').all() as Array<{ server_id: string }>;
   assert.deepEqual(written.map((row) => row.server_id), ['kept']);
 });
 
@@ -815,4 +817,124 @@ test('a browser socket that outlives a Hub restart gets its snapshot and wakes t
   await restarted.webSocketMessage(browser.ws, JSON.stringify({ type: 'subscribe', ids: ['reported'] }));
   const snapshot = browser.parsed().find((frame) => frame.type === 'snapshot');
   assert.deepEqual((snapshot?.servers as Array<{ id: string }>).map((server) => server.id), ['reported']);
+});
+
+test('the alarm waits for the next hour unless something cannot wait', async (t) => {
+  const noon = Date.UTC(2026, 0, 1, 12, 30);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: noon });
+  const Hub = await loadHub();
+  const db = new D1Adapter();
+  const env = { DB: db as unknown as D1Database, API_SECRET: 'reload-secret' };
+  const storage = new ObjectStorage();
+  db.db.prepare('INSERT INTO servers (id, name) VALUES (?, ?)').run('node', 'Node');
+  const hub = new Hub({ storage, getWebSockets: () => [] }, env);
+  const report = () => hub.fetch(new Request('https://hub/update', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id: 'node', secret: 'reload-secret', samples: [{ ts: Date.now(), metrics: { cpu: 10 } }] }),
+  }));
+  assert.equal((await report()).status, 200);
+  // The server's last-seen time is due for its hourly write at once.
+  assert.equal(storage.alarms.at(-1), noon + 1_000);
+
+  // A report that follows within seconds leaves its samples in memory for a moment.
+  assert.equal((await report()).status, 200);
+  await hub.alarm();
+  // Nothing is left to write, so the next alarm is the server going offline.
+  assert.equal(storage.alarms.at(-1), noon + 6 * 60_000 + 1_000);
+
+  t.mock.timers.tick(6 * 60_000 + 1_000);
+  await hub.alarm();
+  // From there the next UTC hour closes the open chunk.
+  assert.equal(storage.alarms.at(-1), Date.UTC(2026, 0, 1, 13, 0, 1));
+});
+
+test('a Hub that restarts between idle reports keeps every report and answers with what it holds', async (t) => {
+  const start = Date.UTC(2026, 0, 1, 12, 0, 20);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: start });
+  const Hub = await loadHub();
+  const db = new D1Adapter();
+  const env = { DB: db as unknown as D1Database, API_SECRET: 'reload-secret' };
+  const storage = new ObjectStorage();
+  db.db.prepare('INSERT INTO servers (id, name) VALUES (?, ?)').run('node', 'Node');
+  // Reports five minutes apart, each handled by a Hub that starts from its own storage.
+  for (const cpu of [10, 20, 30, 40]) {
+    const hub = new Hub({ storage, getWebSockets: () => [] }, env);
+    const response = await hub.fetch(new Request('https://hub/update', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'node', secret: 'reload-secret', samples: [{ ts: Date.now(), metrics: { cpu } }] }),
+    }));
+    assert.equal(response.status, 200);
+    t.mock.timers.tick(5 * 60_000);
+  }
+  const hub = new Hub({ storage, getWebSockets: () => [] }, env);
+  const open = await (await hub.fetch(new Request(`https://hub/history/server?id=node&from=${start}&to=${Date.now()}`))).json() as {
+    points: Array<{ cpu: number }>;
+    minutes: Array<{ n: number }>;
+  };
+  assert.deepEqual(open.points.map((point) => point.cpu), [10, 20, 30, 40]);
+  // Three closed minutes and the one in progress.
+  assert.deepEqual(open.minutes.map((bucket) => bucket.n), [1, 1, 1, 1]);
+
+  // The hour closes at the top of the next one, with all four reports in its chunk.
+  t.mock.timers.tick(40 * 60_000);
+  await hub.alarm();
+  const chunk = db.db.prepare('SELECT n, data FROM sample_chunks').get() as { n: number; data: Uint8Array };
+  assert.equal(chunk.n, 4);
+  assert.equal((storage.db.prepare('SELECT COUNT(*) AS n FROM history_open_samples').get() as { n: number }).n, 0);
+});
+
+test('a browser is sent only the newest samples of a report that backfills', async () => {
+  const Hub = await loadHub();
+  const db = new D1Adapter();
+  const env = { DB: db as unknown as D1Database, API_SECRET: 'reload-secret' };
+  const storage = new ObjectStorage();
+  db.db.prepare('INSERT INTO servers (id, name) VALUES (?, ?)').run('node', 'Node');
+  const sent: string[] = [];
+  const browser = {
+    send: (data: string) => sent.push(data),
+    serializeAttachment: () => {},
+    deserializeAttachment: () => ({ kind: 'browser', scope: 'ids', ids: ['node'] }),
+  } as unknown as WebSocket;
+  const hub = new Hub({ storage, getWebSockets: () => [browser] }, env);
+  const now = Date.now();
+  // An agent backfills the half hour it could not reach the Hub.
+  const samples = Array.from({ length: 900 }, (_, index) => ({ ts: now - (900 - index) * 2_000, metrics: { cpu: index } }));
+  assert.equal((await hub.fetch(new Request('https://hub/update', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id: 'node', secret: 'reload-secret', samples }),
+  }))).status, 200);
+  await new Promise((resolve) => setTimeout(resolve, 260));
+  const frame = JSON.parse(sent.at(-1)!) as { type: string; updates: Array<{ samples: Array<{ ts: number; data: { cpu: number } }> }> };
+  assert.equal(frame.type, 'batchUpdate');
+  assert.equal(frame.updates[0]!.samples.length, 30);
+  assert.equal(frame.updates[0]!.samples.at(-1)?.ts, now - 2_000);
+  // The Hub itself keeps every sample it accepted.
+  const open = await (await hub.fetch(new Request(`https://hub/history/server?id=node&from=${now - 3_600_000}&to=${now}`))).json() as { points: unknown[] };
+  assert.ok(open.points.length > 30);
+});
+
+test('a backfilled report keeps the latency of each of its samples', async () => {
+  const Hub = await loadHub();
+  const db = new D1Adapter();
+  const env = { DB: db as unknown as D1Database, API_SECRET: 'reload-secret' };
+  const storage = new ObjectStorage();
+  db.db.prepare('INSERT INTO servers (id, name) VALUES (?, ?)').run('node', 'Node');
+  const hub = new Hub({ storage, getWebSockets: () => [] }, env);
+  const now = Date.now();
+  assert.equal((await hub.fetch(new Request('https://hub/update', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      id: 'node', secret: 'reload-secret',
+      samples: [10, 20, 30].map((seconds, index) => ({ ts: now - seconds * 1_000, metrics: { cpu: 5 * index, ping_ct: 100 + index, ping_cu: null, loss_ct: 0, loss_cu: 100 } })),
+    }),
+  }))).status, 200);
+  const state = await (await hub.fetch(new Request('https://hub/server?id=node'))).json() as { ping: Array<{ ts: number; ct: number | null }>; loss: Array<{ ts: number; cu: number | null }> };
+  assert.deepEqual(state.ping.map((point) => [now - point.ts, point.ct]), [[30_000, 102], [20_000, 101], [10_000, 100]]);
+  assert.deepEqual(state.loss.map((point) => [now - point.ts, point.cu]), [[30_000, 100], [20_000, 100], [10_000, 100]]);
+  const open = await (await hub.fetch(new Request(`https://hub/history/server?id=node&from=${now - 60_000}&to=${now}`))).json() as { points: Array<{ ping_ct: number | null }> };
+  assert.deepEqual(open.points.map((point) => point.ping_ct), [102, 101, 100]);
 });

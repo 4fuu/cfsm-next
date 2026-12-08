@@ -9,15 +9,16 @@ import (
 
 func TestSampleBufferBoundsAndOrder(t *testing.T) {
 	var buffer sampleBuffer
-	for i := range 350 {
+	const added = maxSamples + 50
+	for i := range added {
 		buffer.add(metrics.Sample{TS: int64(i)})
 	}
 	samples := buffer.snapshot()
-	if len(samples) != 300 {
-		t.Fatalf("len = %d, want 300", len(samples))
+	if len(samples) != maxSamples {
+		t.Fatalf("len = %d, want %d", len(samples), maxSamples)
 	}
-	if samples[0].TS != 50 || samples[299].TS != 349 {
-		t.Fatalf("unexpected window: first=%d last=%d", samples[0].TS, samples[299].TS)
+	if samples[0].TS != added-maxSamples || samples[maxSamples-1].TS != added-1 {
+		t.Fatalf("unexpected window: first=%d last=%d", samples[0].TS, samples[maxSamples-1].TS)
 	}
 	buffer.clear()
 	if got := buffer.snapshot(); len(got) != 0 {

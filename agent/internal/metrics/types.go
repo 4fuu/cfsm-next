@@ -73,6 +73,22 @@ type SampleMetrics struct {
 	SwapUsed    uint64  `json:"swap_used"`
 	NetInSpeed  uint64  `json:"net_in_speed"`
 	NetOutSpeed uint64  `json:"net_out_speed"`
+	PingCT      any     `json:"ping_ct"`
+	LossCT      any     `json:"loss_ct"`
+	PingCU      any     `json:"ping_cu"`
+	LossCU      any     `json:"loss_cu"`
+	PingCM      any     `json:"ping_cm"`
+	LossCM      any     `json:"loss_cm"`
+	PingBD      any     `json:"ping_bd"`
+	LossBD      any     `json:"loss_bd"`
+	PingNode1   any     `json:"ping_node_1"`
+	LossNode1   any     `json:"loss_node_1"`
+	PingNode2   any     `json:"ping_node_2"`
+	LossNode2   any     `json:"loss_node_2"`
+	PingNode3   any     `json:"ping_node_3"`
+	LossNode3   any     `json:"loss_node_3"`
+	PingNode4   any     `json:"ping_node_4"`
+	LossNode4   any     `json:"loss_node_4"`
 }
 
 type Sample struct {
@@ -80,11 +96,21 @@ type Sample struct {
 	Metrics SampleMetrics `json:"metrics"`
 }
 
+// Sample carries the probes of its moment as well, so a report that backfills
+// what was sampled while the Hub was unreachable keeps the latency history.
 func (m Metrics) Sample(ts int64) Sample {
 	return Sample{TS: ts, Metrics: SampleMetrics{
 		CPU: m.CPU, RAMTotal: m.RAMTotal, RAMUsed: m.RAMUsed,
 		SwapTotal: m.SwapTotal, SwapUsed: m.SwapUsed,
 		NetInSpeed: m.NetInSpeed, NetOutSpeed: m.NetOutSpeed,
+		PingCT: m.PingCT, LossCT: m.LossCT,
+		PingCU: m.PingCU, LossCU: m.LossCU,
+		PingCM: m.PingCM, LossCM: m.LossCM,
+		PingBD: m.PingBD, LossBD: m.LossBD,
+		PingNode1: m.PingNode1, LossNode1: m.LossNode1,
+		PingNode2: m.PingNode2, LossNode2: m.LossNode2,
+		PingNode3: m.PingNode3, LossNode3: m.LossNode3,
+		PingNode4: m.PingNode4, LossNode4: m.LossNode4,
 	}}
 }
 

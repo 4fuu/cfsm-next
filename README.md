@@ -9,7 +9,7 @@ The frontend is a server-rendered port of the Glyphscape theme. The first respon
 - Live CPU, memory, disk, network, latency, and loss reporting.
 - A public dashboard with optional login-protected detail pages.
 - WebSocket updates with hibernatable Durable Object sockets.
-- Raw, 5-minute, and hourly history stored as R2 chunks with D1 indexes.
+- Raw history stored as R2 chunks with D1 indexes, 5-minute and hourly history as D1 chunks.
 - Configurable retention defaults of 30 days and 500 MB, evicting the oldest chunks first.
 - A static Linux agent with WebSocket and HTTP fallback, systemd/OpenRC installation, and no runtime telemetry.
 

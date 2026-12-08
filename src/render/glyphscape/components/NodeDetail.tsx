@@ -11,7 +11,7 @@ import type { Node } from "@/lib/api"
 import { getCfsmCarriers } from "@/lib/cfsmAdapter"
 import { httpRequest } from "@/lib/cfsmHttp"
 import { getLang, t, tk } from "@/lib/i18n"
-import { HISTORY_RANGES, type HistoryResponse } from "../../../shared/types.ts"
+import { DEFAULT_HISTORY_HOURS, HISTORY_RANGES, type HistoryResponse } from "../../../shared/types.ts"
 import { insertGaps, mapHistory, type DetailHistory, type DetailMetricRow } from "./detail/history"
 import { PingConfig, PingSummaryLines, buildNodeProbeLines } from "@/components/CardPing"
 import { RouteBadge, RouteStrip } from "@/components/RouteBadge"
@@ -37,7 +37,8 @@ const UPTIME_SLICES_NARROW = 48
 const LATENCY_HEIGHT = "h-[clamp(18rem,45svh,28rem)]"
 
 function resolutionLabel(history: DetailHistory): string {
-  if (history.resolution === "raw") return t("原始样本")
+  // Beyond an hour the raw tier is bucketed too, so only its ten-second cadence reads as raw samples.
+  if (history.resolution === "raw" && history.step <= 10) return t("原始样本")
   const minutes = history.step / 60
   const value = minutes >= 60 && minutes % 60 === 0 ? minutes / 60 : minutes
   if (minutes >= 1440 && minutes % 1440 === 0) return t("{n} 天平均值", { n: value })
@@ -150,7 +151,7 @@ export function NodeDetail({
   onTab?: (tab: TabKey) => void
 }) {
   const ranges = HISTORY_RANGES
-  const startHours = initialHours ?? initialHistory?.hours ?? ranges[0].hours
+  const startHours = initialHours ?? initialHistory?.hours ?? DEFAULT_HISTORY_HOURS
   const initialMapped = useMemo(
     () => initialHistory && initialHistory.id === node.rawId ? mapHistory(initialHistory, getCfsmCarriers(node.siteConfig)) : null,
     [initialHistory, node.rawId, node.siteConfig],

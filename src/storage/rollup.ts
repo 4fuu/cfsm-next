@@ -66,6 +66,8 @@ export interface ReducerSnapshot {
 
 export interface RollupReducer {
   push(sample: Sample): RollupBucket[];
+  /** The minute in progress, as it would read if it closed now. */
+  current(): RollupBucket | null;
   closeCurrent(): RollupBucket[];
   end(): RollupBucket[];
   snapshot(): ReducerSnapshot;
@@ -270,6 +272,9 @@ export function createRollupReducer(resolutions: readonly RollupResolution[]): R
         addSample(entry.state, sample.metrics, rxDelta, txDelta);
       }
       return closed;
+    },
+    current() {
+      return steps[0]?.state ? finishState(steps[0].state) : null;
     },
     closeCurrent() {
       const closed: RollupBucket[] = [];

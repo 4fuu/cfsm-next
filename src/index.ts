@@ -6,8 +6,9 @@ import { runNotificationChecks } from './notify.ts';
 import { cachePage, isFreshPage, matchPage } from './cache.ts';
 import { DEFAULT_SETTINGS, loadSettings, sanitizeAdminSettings, siteConfigFromSettings, sysConfigFromSettings } from './settings.ts';
 import type { SettingsValues } from './ingest.ts';
-import { HISTORY_RANGES } from './shared/types.ts';
+import { DEFAULT_HISTORY_HOURS, HISTORY_RANGES } from './shared/types.ts';
 import type { HistoryPoint, LatestReportUpdate, LiveServer, ServerStats, ServersResponse, SiteConfig } from './shared/types.ts';
+import type { RollupBucket } from './storage/rollup.ts';
 import { renderStatusPage, requestedLang } from './render/server.js';
 import { renderAdminPage } from './render/admin-server.js';
 import { buildAdminPageState } from './render/admin-state.js';
@@ -63,7 +64,9 @@ async function hubServer(env: Env, serverId: string): Promise<LiveServer | null>
   return response.json<LiveServer>();
 }
 
-async function hubHistoryServer(env: Env, id: string, from: number, to: number): Promise<{ points: HistoryPoint[]; server: LiveServer | null }> {
+/** What the Hub still holds for a range: the samples of hours that have not closed and the minutes of days that have not. */
+async function hubOpenHistory(env: Env, id: string, from: number, to: number): Promise<{ points: HistoryPoint[]; minutes: RollupBucket[]; server: LiveServer | null }> {
+  const empty = { points: [], minutes: [], server: null };
   try {
     const hubId = env.HUB.idFromName('global');
     const url = new URL('https://hub/history/server');
@@ -71,10 +74,11 @@ async function hubHistoryServer(env: Env, id: string, from: number, to: number):
     url.searchParams.set('from', String(from));
     url.searchParams.set('to', String(to));
     const response = await env.HUB.get(hubId).fetch(url);
-    if (!response.ok) return { points: [], server: null };
-    return response.json<{ points: HistoryPoint[]; server: LiveServer | null }>();
+    if (!response.ok) return empty;
+    const open = await response.json<{ points: HistoryPoint[]; minutes?: RollupBucket[]; server: LiveServer | null }>();
+    return { points: open.points, minutes: open.minutes ?? [], server: open.server };
   } catch {
-    return { points: [], server: null };
+    return empty;
   }
 }
 
@@ -177,11 +181,11 @@ async function renderPage(request: Request, env: Env, ctx: ExecutionContext): Pr
     route = { id: serverId, tab: url.searchParams.get('tab') === 'latency' ? 'latency' : 'resources' };
     if (server) {
       servers = [server];
-      const requestedHours = Number(url.searchParams.get('hours') ?? HISTORY_RANGES[0]!.hours);
-      const hours = HISTORY_RANGES.some(range => range.hours === requestedHours) ? requestedHours : HISTORY_RANGES[0]!.hours;
+      const requestedHours = Number(url.searchParams.get('hours') ?? DEFAULT_HISTORY_HOURS);
+      const hours = HISTORY_RANGES.some(range => range.hours === requestedHours) ? requestedHours : DEFAULT_HISTORY_HOURS;
       const now = Date.now();
-      const open = await hubHistoryServer(env, serverId, now - hours * 3_600_000, now);
-      history = await loadHistory(env, { id: serverId, hours, now, open: open.points });
+      const open = await hubOpenHistory(env, serverId, now - hours * 3_600_000, now);
+      history = await loadHistory(env, { id: serverId, hours, now, open: open.points, openMinutes: open.minutes });
     } else {
       notFound = true;
     }
@@ -361,8 +365,8 @@ export default {
       const now = Date.now();
       const hours = HISTORY_RANGES[0]!.hours;
       const windows = await Promise.all(servers.map(async (server) => {
-        const open = await hubHistoryServer(env, server.id, now - hours * 3_600_000, now);
-        const history = await loadHistory(env, { id: server.id, hours, now, open: open.points });
+        const open = await hubOpenHistory(env, server.id, now - hours * 3_600_000, now);
+        const history = await loadHistory(env, { id: server.id, hours, now, open: open.points, openMinutes: open.minutes });
         return {
           id: server.id,
           points: history.points.map(point => ({ ts: point.ts, rx: point.net_in_speed ?? 0, tx: point.net_out_speed ?? 0 })),
@@ -382,8 +386,8 @@ export default {
       const server = await getServer(env.DB, id);
       if (!server) return json({ error: 'Server not found', code: 404 }, 404);
       const now = Date.now();
-      const open = await hubHistoryServer(env, id, now - hours * 3_600_000, now);
-      const history = await loadHistory(env, { id, hours, now, open: open.points });
+      const open = await hubOpenHistory(env, id, now - hours * 3_600_000, now);
+      const history = await loadHistory(env, { id, hours, now, open: open.points, openMinutes: open.minutes });
       if (url.pathname === '/api/history') return json(history, 200, dataCache(settings, access.authorized));
       const live = open.server ?? { ...server, ram_total: 0, swap_total: 0, disk_total: 0, kernel_version: '', gpu_info: [] } as unknown as LiveServer;
       const rows = history.points.map(point => historyCompatibilityPoint(point, live));

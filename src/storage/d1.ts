@@ -1,5 +1,3 @@
-import type { RollupResolution } from './rollup.ts';
-
 export const D1_MAX_BOUND_PARAMETERS = 100;
 export const D1_MAX_QUERIES_PER_INVOCATION = 50;
 export type ChunkResolution = '5m' | '1h';
@@ -22,12 +20,6 @@ export interface RollupChunkRow {
   data: Uint8Array;
   r2_key?: string | null;
   bytes?: number;
-}
-
-export interface CheckpointRow {
-  server_id: string;
-  ts: number;
-  data: Uint8Array;
 }
 
 export interface SqlStatement {
@@ -55,12 +47,6 @@ CREATE TABLE IF NOT EXISTS rollup_chunks (
   r2_key TEXT,
   bytes INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (server_id, resolution, chunk_ts)
-) WITHOUT ROWID;
-
-CREATE TABLE IF NOT EXISTS checkpoints (
-  server_id TEXT PRIMARY KEY,
-  ts INTEGER NOT NULL,
-  data BLOB NOT NULL
 ) WITHOUT ROWID;
 
 CREATE INDEX IF NOT EXISTS idx_sample_chunks_ts ON sample_chunks(chunk_ts);
@@ -112,7 +98,6 @@ const ROLLUP_CHUNK_COLUMNS = ['server_id', 'resolution', 'chunk_ts', 'n', 'data'
 const ROLLUP_CHUNK_R2_COLUMNS = [...ROLLUP_CHUNK_COLUMNS, 'r2_key'] as const;
 const ROLLUP_CHUNK_BYTES_COLUMNS = [...ROLLUP_CHUNK_COLUMNS, 'bytes'] as const;
 const ROLLUP_CHUNK_R2_BYTES_COLUMNS = [...ROLLUP_CHUNK_R2_COLUMNS, 'bytes'] as const;
-const CHECKPOINT_COLUMNS = ['server_id', 'ts', 'data'] as const;
 const EMPTY_BLOB = new Uint8Array();
 function chunkConflict(columns: readonly string[]): string {
   const keys = !columns.includes('chunk_ts')
@@ -150,10 +135,6 @@ export function rollupChunkStatements(rows: readonly RollupChunkRow[], mode: 'up
   }, mode);
 }
 
-export function checkpointStatements(rows: readonly CheckpointRow[]): SqlStatement[] {
-  return statements('checkpoints', rows, CHECKPOINT_COLUMNS, chunkConflict(CHECKPOINT_COLUMNS), (row) => [row.server_id, row.ts, row.data], 'upsert');
-}
-
 async function run(db: D1Database, sql: readonly SqlStatement[]): Promise<void> {
   for (let offset = 0; offset < sql.length; offset += D1_MAX_QUERIES_PER_INVOCATION) {
     await db.batch(sql.slice(offset, offset + D1_MAX_QUERIES_PER_INVOCATION).map((statement) => db.prepare(statement.sql).bind(...statement.params)));
@@ -168,15 +149,3 @@ export async function writeRollupChunks(db: D1Database, rows: readonly RollupChu
   await run(db, rollupChunkStatements(rows));
 }
 
-export async function writeCheckpoints(db: D1Database, rows: readonly CheckpointRow[]): Promise<void> {
-  await run(db, checkpointStatements(rows));
-}
-
-export async function readCheckpoint(db: D1Database, serverId: string): Promise<CheckpointRow | null> {
-  const row = await db.prepare('SELECT server_id, ts, data FROM checkpoints WHERE server_id = ?').bind(serverId).first<CheckpointRow>();
-  return row ?? null;
-}
-
-export function resolutionStep(resolution: RollupResolution): number {
-  return resolution === '1m' ? 60_000 : resolution === '5m' ? 300_000 : 3_600_000;
-}

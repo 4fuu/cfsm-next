@@ -4,7 +4,6 @@ import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import {
   HISTORY_SCHEMA_SQL,
-  checkpointStatements,
   createHistorySchema,
   rollupChunkStatements,
   sampleChunkStatements,
@@ -37,7 +36,6 @@ test('chunk schema matches the contract and uses WITHOUT ROWID keys', () => {
   const expected: Record<string, string[]> = {
     sample_chunks: ['server_id', 'chunk_ts', 'n', 'data', 'r2_key', 'bytes'],
     rollup_chunks: ['server_id', 'resolution', 'chunk_ts', 'n', 'data', 'r2_key', 'bytes'],
-    checkpoints: ['server_id', 'ts', 'data'],
   };
   for (const [table, columns] of Object.entries(expected)) {
     const info = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
@@ -68,13 +66,8 @@ test('schema migration adds R2 and byte columns and backfills existing chunks', 
 test('chunk writers stay below 100 bound parameters and conflict correctly', () => {
   const samples = Array.from({ length: 6 }, (_, index) => ({ server_id: `s${index}`, chunk_ts: index, n: 60, data: blob(index) }));
   const rollups = samples.map((row) => ({ ...row, resolution: '5m' as const }));
-  const checkpoints = samples.map((row) => ({ server_id: row.server_id, ts: row.chunk_ts, data: row.data }));
-  const statements = [
-    ...sampleChunkStatements(samples),
-    ...rollupChunkStatements(rollups),
-    ...checkpointStatements(checkpoints),
-  ];
-  assert.deepEqual(statements.map((statement) => statement.params.length), [24, 30, 18]);
+  const statements = [...sampleChunkStatements(samples), ...rollupChunkStatements(rollups)];
+  assert.deepEqual(statements.map((statement) => statement.params.length), [24, 30]);
   assert.ok(statements.every((statement) => statement.params.length <= 100));
 
   const db = new DatabaseSync(':memory:');

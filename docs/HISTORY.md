@@ -20,61 +20,103 @@ the bench in `scripts/bench/storage.mjs` is the proof.
 
 | Tier | Resolution | Store | Kept | Chunk |
 |---|---|---|---|---|
-| Raw | as reported, at most one sample per 10 s | R2 object + D1 `sample_chunks` index | 48 h | one object and index row per server per UTC hour, up to 360 samples |
-| 5-minute | 300 s | R2 object + D1 `rollup_chunks` index, `resolution='5m'` | 1 y | one object and index row per server per UTC day, 288 buckets |
-| 1-hour | 3600 s | R2 object + D1 `rollup_chunks` index, `resolution='1h'` | 5 y | one object and index row per server per UTC month, up to 744 buckets |
+| Raw | as reported, at most one sample per 10 s | R2 object + D1 `sample_chunks` index row | 48 h | one chunk per server per UTC hour, up to 360 samples |
+| 5-minute | 300 s | D1 `rollup_chunks` row, `resolution='5m'` | 1 y | one chunk per server per UTC day, 288 buckets |
+| 1-hour | 3600 s | D1 `rollup_chunks` row, `resolution='1h'` | 5 y | one chunk per server per UTC month, up to 744 buckets |
+
+## Where each tier lives
+
+The two stores do what each is good at, and both are in use:
+
+- **R2 holds the raw tier.** It is the bulky one and lives for two days: an hour of
+  samples is about 64 KB, and a fleet writes one object per server per hour.
+- **D1 holds the two rollup tiers.** They are small and are read for as long as they are
+  kept: a day of 5-minute buckets is about 66 KB and a month of hourly buckets about
+  170 KB. Long-range charts read whole days and months from D1 in one query, without a
+  round trip to R2 for each.
+- **D1 holds the index of every chunk**: its server, period, sample count and byte
+  length. A raw chunk's row points to its R2 object and carries no bytes.
+
+A deployment without an `HISTORY_BUCKET` binding keeps all three tiers in D1. A rollup
+chunk that an earlier version of the Hub stored in R2 is brought into D1 the next time it
+is rewritten.
 
 ## Global retention limits
 
 The admin settings expose two global limits, defaulting to 30 days and 500 MB:
 
-- `history_retention_days`: chunks older than this are removed even if their tier would
-  keep them longer.
-- `history_max_mb`: when the summed chunk bytes exceed this, the oldest chunks across
-  both tables are removed until the total is below the limit.
+- `history_retention_days`: a chunk is removed once its day or month ended more than
+  this many days ago, even if its tier would keep it longer.
+- `history_max_mb`: when the summed chunk bytes exceed this, chunks are removed until the
+  total is below the limit.
+
+The size limit gives up what has a coarser copy first, so every span stays readable at
+some resolution: the raw chunks, which the 5-minute chunks summarise; then the 5-minute
+chunks of months that have their hourly chunk; and only then the rest, oldest first.
 
 The limits run on the first maintenance tick after each UTC hour changes and on the next
 maintenance tick after settings are saved. Tier limits remain the fallback for raw,
 5-minute, and hourly data. R2 objects are deleted after their D1 index rows.
 
-Closed chunks are immutable and can be stored in R2 through the optional
-`HISTORY_BUCKET` binding. D1 keeps the chunk index, checkpoints, and settings, and is the
-fallback when the binding is absent.
+## Rebuilding a lost day
 
-The 1-minute rollup is the in-memory intermediate between raw samples and the 5-minute
-bucket. It is not stored: a range that needs 1-minute points is inside the raw window, and
-a longer range is served at 5 minutes or coarser.
+Once a day the Hub compares each closed day of the last two days with its raw hours. A day
+whose 5-minute chunk has fewer buckets than one hour holds, which is what a Hub that lost
+its open state left behind, is built again from the raw chunks of the same day, while
+those are still stored. One day is rebuilt per tick, oldest first. The raw tier is kept
+for two days, so a day can be rebuilt only within two days of its last hour.
 
 ## Capacity check
 
-Targets for six servers reporting every 60 s:
+Targets for six servers:
 
 | Measure | Target |
 |---|---|
-| D1 rows written per day | ≤ 1,100 |
-| D1 statements per 5 min tick, all servers | ≤ 12 |
+| D1 rows written per day, chunks | ≤ 200 |
+| D1 statements per hourly tick, all servers | ≤ 40 |
 | D1 rows read per server, 5-year query | ≤ 62 |
-| Retained 1-hour D1 size, 5 years | ≤ 60 MB |
-| Samples lost on a Hub restart | ≤ 10 minutes |
+| Retained 1-hour D1 size, 5 years | ≤ 60 MiB |
+| Samples lost on a Hub restart | none that the Hub acknowledged |
+
+## What the Hub keeps while a period is still open
+
+Samples only become chunks once their hour, day or month is over. Until then they are the
+Hub's open state, and it lives in the Durable Object's own storage, which is synchronous
+and survives the Hub being evicted from memory or redeployed:
+
+| Table | Holds | Until |
+|---|---|---|
+| `history_open_samples` | the raw-tier sample of the last ten seconds, one row each | its hour closes |
+| `history_open_minutes` | every closed minute with its counts, sums and peaks, one row each | its day closes |
+| `history_open_state` | one row per server: the latest sample and the minute in progress | replaced as reports arrive |
+
+A report is accepted into memory and written to these tables before the Hub acknowledges
+it, so a Hub that restarts loses nothing it acknowledged. When reports arrive faster than
+one every thirty seconds, the latest sample and the minute in progress are saved at most
+every thirty seconds; an eviction in between can lose that part of one minute.
+
+The minute buckets see every sample, so a peak between two stored raw samples still
+counts toward the 5-minute and hourly maxima.
 
 ## Who writes what
 
 - **The Hub Durable Object** owns the write path and calls the history engine in
   `src/storage/`:
-  - `writer.append(serverId, samples)` on each accepted report. Every sample updates the
-    live latest value and the 1-minute reducer, but the open raw hour keeps at most one
-    sample per 10 seconds. The open `5m` day and `1h` month buckets still see every
-    sample, so peaks are not lost. Nothing is written.
-  - `writer.tick(now)` from the Hub's 5-minute alarm. It rewrites a server's
-    `checkpoints` row only when that server is dirty and the last checkpoint is older
-    than 10 minutes. When an hour, day, or month closes, it uploads the immutable chunk
-    to R2 and then writes its D1 index row.
-- **No report performs a durable write.** The checkpoint is the only thing that makes the
-  Hub restartable; a restart loses at most the checkpoint interval.
-- **The retention job** (the first `writer.tick` after each UTC hour changes) applies
-  the tier limits and the configured global age/size limits. Size eviction walks the
-  oldest chunks across both tables until the summed `bytes` is below the cap, then
-  deletes the corresponding R2 objects. Every batch is bounded.
+  - On each accepted report it adds the samples, the minutes that closed and the latest
+    sample to its own storage. No report touches D1 or R2.
+  - Its alarm closes what is due. In quiet operation the alarm is set for the next UTC
+    hour; it comes sooner when accepted samples are still unwritten, when a server is
+    about to turn offline, and for the hourly write of the servers' last-seen times.
+  - `writer.tick(now)` from that alarm writes a closed hour's samples to R2 and their D1
+    index row, sums a closed day's minutes into its 5-minute chunk, and sums a closed
+    month's 5-minute chunks into its hourly chunk. It then applies the retention limits.
+- **Samples that arrive after their period closed are added to the closed chunk**, not
+  written over it: an agent that could not reach the Hub for a while sends everything it
+  sampled since, some of it from hours and days that have closed meanwhile.
+- **A report that is sent again is stored once.** An agent keeps its samples until the
+  Hub acknowledges the report, so a report whose acknowledgement was lost is sent again
+  with newer samples ahead of it; the Hub leaves out the samples it already has.
+- **A server deleted in the admin console is forgotten**, with its open rows.
 
 ## Reading
 
@@ -85,22 +127,26 @@ Targets for six servers reporting every 60 s:
 | ≤ 1 | raw, every retained 10 s sample | ≤ 600 |
 | ≤ 48 | raw, downsampled by bucket | ≤ 600 |
 | ≤ 720 (30 d) | 5-minute rollup, downsampled by bucket | ≤ 1,440 |
-| ≤ 2,160 (90 d) | 1-hour from monthly R2 chunks, downsampled by bucket | ≤ 1,200 |
-| ≤ 8,760 (1 y) | 1-hour from monthly R2 chunks, downsampled by bucket | ≤ 1,200 |
-| > 1 y | 1-hour from monthly R2 chunks, downsampled by bucket | ≤ 1,200 |
+| ≤ 2,160 (90 d) | 1-hour rollup, downsampled by bucket | ≤ 1,200 |
+| ≤ 8,760 (1 y) | 1-hour rollup, downsampled by bucket | ≤ 1,200 |
+| > 1 y | 1-hour rollup, downsampled by bucket | ≤ 1,200 |
 
-A range inside the current hour also reads the Hub's open state, so the newest samples
-appear without waiting for the hour to close.
+The Worker asks the Hub for what it still holds open in the requested range, so the
+newest samples appear without waiting for the hour to close, and the current day is read
+at five minutes without waiting for the day to close. A month that has no hourly chunk
+yet, the current month above all, is summed up from its 5-minute chunks.
 
 Every response says which tier it came from (`resolution`) and the bucket width (`step`),
 so the UI can label the chart honestly ("5-minute averages"). Down-sampling is by bucket
 aggregation (average and maximum per field), never by picking every Nth point, so spikes
 survive. A response includes `gaps: [{from, to}]` when a tier has no data for a span.
 
+The detail page opens on the last 24 hours, `DEFAULT_HISTORY_HOURS`, so it shows the
+history that was stored rather than the last few minutes.
+
 ## Chunk record format
 
-Applies to `sample_chunks.data`, `rollup_chunks.data`, and `checkpoints.data`, so one
-codec serves all of them:
+Applies to `sample_chunks.data` and `rollup_chunks.data`, so one codec serves both:
 
 - Version byte at offset 0, then a header that lists the fields and their offsets and
   widths. A reader that does not know the version refuses the chunk.
@@ -110,28 +156,28 @@ codec serves all of them:
   latency probes and their loss values is carried; nothing is dropped for lack of a
   column.
 - A chunk is written whole. There is no partial update and no per-bucket upsert, so the
-  writer never has to merge with what D1 already holds. The D1 index row stores the
-  chunk byte length in `bytes` for size-based retention.
+  writer never has to merge with what D1 already holds, except when samples arrive for a
+  period that has closed; then the stored chunk is read, merged, and written back once.
+  The D1 index row stores the chunk byte length in `bytes` for size-based retention.
 - At the bench cadence, an hour of raw samples is about 64 KB, a day of `5m` buckets is
-  about 66 KB, and a month of `1h` buckets is about 170 KB. The raw tier is decimated to
-  10 seconds before checkpointing, so a 2-second live feed no longer creates a
-  multi-megabyte checkpoint. R2 stores these bytes; D1 stores only the index row.
+  about 66 KB, and a month of `1h` buckets is about 170 KB.
 
 ## 1-hour chunk layout
 
-- One R2 object and one `rollup_chunks` index row per server per UTC month, with
-  `resolution = '1h'` and `chunk_ts` set to the month start.
+- One `rollup_chunks` row per server per UTC month, with `resolution = '1h'` and
+  `chunk_ts` set to the month start.
 - The object contains up to 744 hourly buckets and is written once when the month closes.
-- The open month stays in the Hub's memory and checkpoint, just like the open `5m` day.
-- A 5-year read loads the monthly index rows in range plus the checkpoint's open month:
-  about 60 D1 rows per server, regardless of the number of hourly buckets decoded.
+- A 5-year read loads the monthly rows in range plus the 5-minute days of the month that
+  is still open: about 60 D1 rows per server, regardless of the number of hourly buckets
+  decoded.
 
 ## Failure behavior
 
-- If an R2 upload or D1 write fails, the open state stays in the Hub's memory and the
-  next tick retries. The checkpoint interval bounds what a second failure can lose.
-- Existing D1 chunks remain readable without R2. A row that points to R2 requires the
-  `HISTORY_BUCKET` binding and fails loudly if the object is missing.
+- If an R2 upload or D1 write fails, the open rows stay in the Hub's storage and the next
+  tick tries again. Nothing is removed before the chunk that replaces it is written.
+- Existing chunks remain readable without R2 only while they live in D1. A row that
+  points to R2 requires the `HISTORY_BUCKET` binding; a chunk whose object is missing is
+  skipped, so the span it covered reads as a gap instead of failing the whole query.
 - A read that spans tiers stitches by timestamp and never returns a gap silently.
 
 ## Migration from the old project
@@ -146,3 +192,6 @@ codec serves all of them:
 4. The import is idempotent: a chunk key that already exists is left alone.
 5. The old tables are left untouched. Dropping them is a separate, manual step the user
    takes after verifying the new site.
+
+A Hub that still wrote D1 `checkpoints` rows brings over, once, the samples and latest
+sample they held for its current servers. Nothing writes that table afterwards.

@@ -27,8 +27,8 @@ The user's three asks, in priority order:
 |---|---|---|
 | Runtime | Cloudflare Workers, TypeScript, `wrangler` 4 | Same platform as before, no servers to run |
 | Ingest + realtime | One SQLite-backed Durable Object (`Hub`). Agent and browser sockets use the WebSocket Hibernation API; presence changes use a Durable Object alarm | Live state and fan-out in one place; batching in memory removes the per-report durable write, and idle sockets do not keep the object billably awake |
-| Raw history | R2 chunk objects with D1 `sample_chunks` index rows, one row per server per UTC hour | Immutable bytes live in object storage; D1 keeps bounded metadata and retention |
-| Long history | R2 chunk objects with D1 `rollup_chunks` index rows | Same split for 5-minute and hourly chunks; see `docs/HISTORY.md` |
+| Raw history | R2 chunk objects with D1 `sample_chunks` index rows, one row per server per UTC hour | The bulky two-day tier lives in object storage; D1 keeps bounded metadata and retention |
+| Long history | D1 `rollup_chunks` rows, one per server per UTC day at five minutes and per UTC month at one hour | Small chunks that are read for years, read whole from one store; see `docs/HISTORY.md` |
 | Frontend | The Glyphscape theme ported as it is (vendored at `src/render/glyphscape/`): its components, Tailwind classes and copy, rendered on the server with the data in the first response and hydrated with Preact (`preact/compat`) | The user chose this theme for its look and asked that it be kept, not reinterpreted; server rendering keeps the first paint fast |
 | Agent | Go 1.27, single static binary | Same language as the installed agent; portable |
 | Tests | `node --test` with TypeScript (Node 26 runs `.ts` natively) | No extra test framework |
@@ -40,9 +40,9 @@ Preact with `preact/compat`. React itself is allowed only where `preact/compat` 
 serve a piece of the theme, and the port reports it. The Worker and the history engine
 stay dependency-free.
 
-Closed history chunks can be stored in R2 when a `HISTORY_BUCKET` binding is present.
-D1 remains the metadata/index and checkpoint layer, and remains the fallback when the
-binding is absent.
+The raw tier is stored in R2 when a `HISTORY_BUCKET` binding is present, and the two
+rollup tiers in D1. D1 also keeps the index of every chunk, and is the fallback for all
+three tiers when the binding is absent.
 
 Node 26 runs the TypeScript tests directly. The Go agent has its own module under
 `agent/`.
@@ -58,7 +58,7 @@ cfsm-next/
     ingest.ts      sample validation, auth, per-server state update
     history.ts     history routes and the loader over src/storage
     storage/       history engine: chunk codec, rollup reducer, tier planner,
-                   D1 chunk writer and checkpoint, retention
+                   the Hub's open-state store, the chunk writer and retention
     auth.ts        admin session, app password, turnstile
     settings.ts    site settings load/save, defaults
     notify.ts      offline / resource / expiry / test notifications
@@ -98,7 +98,8 @@ interface ReportBody {
   id: string;            // server UUID
   secret: string;
   metrics?: Metrics;     // latest sample
-  samples?: Sample[];    // batch, newest last; `batch` is accepted as an alias
+  samples?: Sample[];    // batch, newest last; `batch` is accepted as an alias; at most
+                         // MAX_REPORT_SAMPLES (3,600), past which the Hub keeps the newest
   collect_interval?: number;
   report_interval?: number;
   wss_report_interval?: number;
@@ -248,11 +249,14 @@ D1 tables (names are fixed):
   r2_key TEXT, bytes INTEGER, PRIMARY KEY (server_id, resolution, chunk_ts)) WITHOUT ROWID`.
   `resolution` is `5m` or `1h`; `5m` uses one row per UTC day and `1h` uses one row per
   UTC month. `r2_key` follows the same rule as `sample_chunks`.
-- `checkpoints` — the Hub's open state, one row per server, rewritten at most every 10
-  minutes: `(server_id TEXT PRIMARY KEY, ts INTEGER, data BLOB) WITHOUT ROWID`. `data`
-  holds the latest sample, the current hour's raw samples, the reducer states, the open
-  `5m` day buckets, and the open `1h` month buckets. It is the only thing that makes the
-  Hub restartable without losing more than the checkpoint interval.
+- The Hub's open state lives in the Durable Object's own SQLite storage, not in D1:
+  `history_open_samples` holds the raw-tier samples of hours that have not closed,
+  `history_open_minutes` the closed minutes of days that have not closed, and
+  `history_open_state` one row per server with its latest sample and the minute in
+  progress. A report is written here before it is acknowledged, which is what makes the
+  Hub restartable without losing an acknowledged sample. A `checkpoints` table in D1 is
+  left over from earlier versions: it is read once, to bring over what it held, and
+  never written.
 - `settings` — `key TEXT PRIMARY KEY, value TEXT`, with `site_options` JSON as before.
 - `webhook_events` — idempotency for the notification webhook.
 - `sessions` — optional server-side session store; only if the signed cookie is not
@@ -267,8 +271,8 @@ table, 50 queries per invocation on the free plan, 500 MB per database on the fr
 | Tier | Resolution | Where | Kept |
 |---|---|---|---|
 | Raw | as reported, at most one sample per 10 s | R2 object + D1 `sample_chunks` index row per server-hour | 48 hours |
-| 5-minute rollup | 300 s | R2 object + D1 `rollup_chunks` index row per server-day | 1 year |
-| 1-hour rollup | 3600 s | R2 object + D1 `rollup_chunks` index row per server-month | 5 years |
+| 5-minute rollup | 300 s | D1 `rollup_chunks` row per server-day | 1 year |
+| 1-hour rollup | 3600 s | D1 `rollup_chunks` row per server-month | 5 years |
 
 The 1-minute rollup is computed in memory as the intermediate step between raw samples
 and the 5-minute bucket. It is not stored.
@@ -276,9 +280,12 @@ and the 5-minute bucket. It is not stored.
 Two global limits are configurable in the admin console: `history_retention_days`
 (default 30) and `history_max_mb` (default 500). A chunk is removed when it exceeds either
 its tier limit or the global age limit. When the summed chunk bytes exceed the global
-size limit, the oldest chunks across both tables are removed first.
+size limit, the raw chunks are removed first, then the 5-minute chunks of months that
+have their hourly chunk, and the rest oldest first, so every span stays readable at some
+resolution.
 
-The detail page offers: 10 min, 30 min, 1 h, 6 h, 12 h, 24 h, 7 d, 30 d, 90 d, 1 y, 5 y.
+The detail page offers: 10 min, 30 min, 1 h, 6 h, 12 h, 24 h, 2 d, 4 d, 7 d, 30 d, 90 d, 1 y, 5 y,
+and opens on the last 24 hours (`DEFAULT_HISTORY_HOURS`).
 The old theme's `ALLOWED_HISTORY_HOURS` values (`0.167, 0.5, 1, 6, 12, 24, 48, 96, 168`)
 must all still work.
 
@@ -287,13 +294,20 @@ must all still work.
 - The Hub holds the live state for every server in memory, so a browser snapshot never
   touches D1. Agent and browser sockets both use the Hibernation API
   (`ctx.acceptWebSocket()`), and each socket's session lives in its attachment. A Hub
-  that was evicted restores its servers and checkpoints on the next agent report, or on
-  a browser's `subscribe` or `activity` frame, before it answers.
-- No durable write on the report path. The Hub's alarm (every 5 min, only while work is
-  pending) calls the history writer's `tick(now)`, which rewrites a dirty server's
-  `checkpoints` row at most every 10 minutes and writes a closed chunk row when an hour,
-  day, or month closes.
-- A restart of the Hub loses at most the checkpoint interval (10 minutes) of samples.
+  that was evicted restores its servers from its own storage on the next agent report, or
+  on a browser's `subscribe` or `activity` frame, before it answers; a cold start reads
+  no D1.
+- No report touches D1 or R2. A report writes the samples it had accepted, the minutes
+  that closed and the latest sample to the Hub's own storage before it is acknowledged.
+  The Hub's alarm calls the history writer's `tick(now)`, which writes a closed hour's
+  chunk, a closed day's 5-minute chunk and a closed month's hourly chunk, and applies
+  the retention limits. The alarm is set for the next UTC hour, and sooner when accepted
+  samples are still unwritten, when a server is about to turn offline, or when the
+  hourly write of the servers' last-seen times is due.
+- A restart of the Hub loses no sample it acknowledged. Only when reports arrive faster
+  than one every 30 seconds can an eviction lose part of the minute in progress.
+- A browser is sent the newest 30 samples of a report, so a report that backfills hours
+  after an outage is stored in full without being pushed to every open browser.
 - The Hub sets each agent's cadence from the browsers watching its server: every
   `wss_report_interval` (2 seconds by default) while one is visible, every 30 seconds
   while they are all hidden tabs, and every 5 minutes with none. Every acknowledgement

@@ -17,7 +17,7 @@ test('retention jobs delete bounded D1 chunk rows', () => {
   assert.equal(plan.d1.length, 3);
   assert.ok(plan.d1.every((statement) => statement.params.length <= 100));
   assert.ok(plan.d1.every((statement) => statement.sql.includes('LIMIT ?')));
-  assert.deepEqual(plan.d1[2]!.params, ['1h', NOW - 30 * 86_400_000, 500]);
+  assert.deepEqual(plan.d1[2]!.params, ['1h', NOW - 61 * 86_400_000, 500]);
 });
 
 test('hourly retention removes months older than five years and keeps newer months', () => {
@@ -36,14 +36,27 @@ test('the configured age limit removes old chunks before the tier limit', () => 
   const db = new DatabaseSync(':memory:');
   db.exec(HISTORY_SCHEMA_SQL);
   const insert = db.prepare("INSERT INTO rollup_chunks (server_id, resolution, chunk_ts, n, data) VALUES (?, '5m', ?, 1, ?)");
-  const data = encodeRollupChunk([bucket(NOW - 31 * 86_400_000)]);
-  const oldTs = NOW - 31 * 86_400_000;
-  const recentTs = NOW - 29 * 86_400_000;
+  const data = encodeRollupChunk([bucket(NOW - 32 * 86_400_000)]);
+  const oldTs = NOW - 32 * 86_400_000;
+  const recentTs = NOW - 30 * 86_400_000;
   insert.run('server', oldTs, data);
   insert.run('server', recentTs, data);
   for (const statement of planRetention({ now: NOW, maxAgeDays: 30 }).d1) db.prepare(statement.sql).run(...statement.params);
   const rows = db.prepare("SELECT chunk_ts FROM rollup_chunks WHERE resolution = '5m'").all() as Array<{ chunk_ts: number }>;
   assert.deepEqual(rows.map((row) => row.chunk_ts), [recentTs]);
+  db.close();
+});
+
+test('the age limit keeps every month that ended within it', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(HISTORY_SCHEMA_SQL);
+  const insert = db.prepare("INSERT INTO rollup_chunks (server_id, resolution, chunk_ts, n, data) VALUES (?, '1h', ?, 1, ?)");
+  const data = encodeRollupChunk([bucket(NOW)]);
+  for (const month of [Date.UTC(2026, 8, 1), Date.UTC(2026, 9, 1), Date.UTC(2026, 10, 1)]) insert.run('server', month, data);
+  for (const statement of planRetention({ now: NOW, maxAgeDays: 30 }).d1) db.prepare(statement.sql).run(...statement.params);
+  const rows = db.prepare("SELECT chunk_ts FROM rollup_chunks WHERE resolution = '1h' ORDER BY chunk_ts").all() as Array<{ chunk_ts: number }>;
+  // November closed five days ago; October closed 35 days ago.
+  assert.deepEqual(rows.map((row) => row.chunk_ts), [Date.UTC(2026, 10, 1)]);
   db.close();
 });
 

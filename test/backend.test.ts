@@ -8,6 +8,7 @@ import { normalizedPageUrl } from '../src/cache.ts';
 import { DEFAULT_SETTINGS, normalizeSettings, sanitizeAdminSettings } from '../src/settings.ts';
 import { handleAdminAPI } from '../src/admin.ts';
 import { FIXTURE_SERVERS } from './fixtures.ts';
+import { MAX_REPORT_SAMPLES } from '../src/shared/types.ts';
 
 test('page cache keys collapse language parameters', () => {
   assert.equal(normalizedPageUrl('https://example.test/?lang=en&b=2&a=1'), normalizedPageUrl('https://example.test/?language=zh&a=1&b=2'));
@@ -242,4 +243,13 @@ test('changing the admin password needs the current one, a session alone is not 
 
   const right = await call({ action: 'save_settings', settings: { password: 'new-password' }, current_password: 'current-password' });
   assert.equal(right.status, 200);
+});
+
+test('a report carries a long backfill up to the shared limit, newest samples kept', () => {
+  const first = Date.UTC(2026, 0, 1);
+  const samples = Array.from({ length: MAX_REPORT_SAMPLES + 400 }, (_, index) => ({ ts: first + index * 1_000, metrics: { cpu: index % 100 } }));
+  const report = parseReport({ id: 'node-1', secret: 'secret', samples }, 'secret');
+  assert.equal(report.samples.length, MAX_REPORT_SAMPLES);
+  assert.equal(report.samples[0]?.ts, first + 400 * 1_000);
+  assert.equal(report.samples.at(-1)?.ts, first + (MAX_REPORT_SAMPLES + 399) * 1_000);
 });

@@ -1,5 +1,4 @@
 import { DatabaseSync } from 'node:sqlite';
-import { checkpointRecordTypes } from '../../src/storage/codec.ts';
 import {
   DAY_MS,
   HOUR_MS,
@@ -15,7 +14,6 @@ import {
 
 const SERVERS = Array.from({ length: 6 }, (_, index) => `server-${index + 1}`);
 const DAY = Date.UTC(2026, 11, 6);
-const types = checkpointRecordTypes();
 
 function sampleAt(server, minute) {
   const wave = Math.sin(minute / 90 + server);
@@ -80,11 +78,6 @@ for (let server = 0; server < SERVERS.length; server += 1) {
 
 const fiveMinuteDay = encodeRollupChunk(fiveMinuteRows.slice(0, 288));
 const hourlyMonth = encodeRollupChunk(Array.from({ length: 744 }, (_, index) => ({ ...hourlyRows[index % 24], ts: utcMonthStart(DAY) + index * HOUR_MS })));
-const checkpointBytes = encodeChunk('checkpoint', [
-  { type: types.latest, ...sampleRecord(sampleAt(0, 1_439)) },
-  ...Array.from({ length: 60 }, (_, index) => ({ type: types.raw, ...sampleRecord(sampleAt(0, 1_380 + index)) })),
-  ...Array.from({ length: 744 }, (_, index) => ({ type: types.hourly, ...hourlyRows[index % 24], ts: utcMonthStart(DAY) + index * HOUR_MS })),
-]).length;
 
 function measureRetainedD1() {
   const db = new DatabaseSync(':memory:');
@@ -92,13 +85,11 @@ function measureRetainedD1() {
   const sample = db.prepare('INSERT INTO sample_chunks (server_id, chunk_ts, n, data) VALUES (?, ?, 60, ?)');
   const rollup = db.prepare("INSERT INTO rollup_chunks (server_id, resolution, chunk_ts, n, data) VALUES (?, '5m', ?, 288, ?)");
   const hourly = db.prepare("INSERT INTO rollup_chunks (server_id, resolution, chunk_ts, n, data) VALUES (?, '1h', ?, 744, ?)");
-  const checkpoint = db.prepare('INSERT INTO checkpoints (server_id, ts, data) VALUES (?, ?, ?)');
   db.exec('BEGIN');
   for (const serverId of SERVERS) {
     for (let hour = 0; hour < 48; hour += 1) sample.run(serverId, DAY + hour * HOUR_MS, rawHours[hour % 24]);
     for (let day = 0; day < 365; day += 1) rollup.run(serverId, DAY + day * DAY_MS, fiveMinuteDay);
     for (let month = 0; month < 60; month += 1) hourly.run(serverId, Date.UTC(2021, 11 + month, 1), hourlyMonth);
-    checkpoint.run(serverId, DAY, new Uint8Array(checkpointBytes));
   }
   db.exec('COMMIT');
   const bytes = Number(db.prepare('PRAGMA page_count').get().page_count) * Number(db.prepare('PRAGMA page_size').get().page_size);
@@ -113,47 +104,45 @@ const hourlyChunkRows = SERVERS.length * 60;
 const hourlyRetainedBytes = hourlyChunkRows * hourlyMonth.length;
 const hourlyWritesPerDay = SERVERS.length * 12 / 365;
 const hourlyBytesPerDay = Math.round(hourlyRetainedBytes / 365);
-const fixedWrites = SERVERS.length * 24 + SERVERS.length + hourlyWritesPerDay;
-const monthCloseWrites = SERVERS.length * 24 + SERVERS.length * 2;
+// A stored sample every ten seconds and a closed minute every minute are each
+// written and later deleted; the latest-sample row is rewritten at most every 30 seconds.
+const hubRowsPerDay = (collectSeconds) => 2 * (Math.min(86_400 / collectSeconds, 8_640) + Math.min(86_400 / collectSeconds, 1_440)) + Math.min(86_400 / collectSeconds, 2_880);
 
-console.log('Storage bench — 6 servers, 60 s reporting, D1 index rows and chunk bytes');
+console.log('Storage bench — 6 servers, 60 s reporting: raw in R2, rollups in D1, open state in the Hub');
 console.log('');
-console.log('| Tier | D1 index rows written/day | Chunk bytes written/day |');
-console.log('|---|---:|---:|');
-console.log(`| Raw | ${SERVERS.length * 24} | ${rawHours.reduce((sum, bytes) => sum + bytes.length, 0).toLocaleString('en-US')} |`);
-console.log(`| 5-minute | ${SERVERS.length} | ${(fiveMinuteDay.length * SERVERS.length).toLocaleString('en-US')} |`);
-console.log(`| 1-hour | ${hourlyWritesPerDay.toFixed(2)} average; ${SERVERS.length} on month close | ${hourlyBytesPerDay.toLocaleString('en-US')} average |`);
+console.log('| Tier | Store | Rows written/day, 6 servers | Chunk bytes written/day |');
+console.log('|---|---|---:|---:|');
+console.log(`| Raw | R2 object, D1 index row | ${SERVERS.length * 24} | ${rawHours.reduce((sum, bytes) => sum + bytes.length, 0).toLocaleString('en-US')} |`);
+console.log(`| 5-minute | D1 | ${SERVERS.length} | ${(fiveMinuteDay.length * SERVERS.length).toLocaleString('en-US')} |`);
+console.log(`| 1-hour | D1 | ${hourlyWritesPerDay.toFixed(2)} average; ${SERVERS.length} on month close | ${hourlyBytesPerDay.toLocaleString('en-US')} average |`);
 console.log('');
-console.log('| Checkpoint interval | Checkpoint rows/day | Total D1 rows/day, average | Total on month-close day | Restart-loss window |');
-console.log('|---|---:|---:|---:|---:|');
-for (const [label, minutes] of [['10 min', 10], ['30 min', 30], ['60 min', 60]]) {
-  const checkpoints = SERVERS.length * (1_440 / minutes);
-  console.log(`| ${label} | ${checkpoints.toLocaleString('en-US')} | ${(checkpoints + fixedWrites).toFixed(2)} | ${checkpoints + monthCloseWrites} | ${minutes} min |`);
-}
+console.log('No report touches D1 or R2: a report writes the accepted samples to the Hub\'s own storage,');
+console.log('and the hourly alarm closes what has expired into chunks. A Hub that restarts loses nothing it acknowledged.');
 console.log('');
-console.log('D1 statements per 5 min tick, all servers: at most 7 (limit 50).');
+console.log('| Hub storage, rows written per server per day | Samples every 5 min (idle) | Samples every 10 s | Samples every 2 s (watched) |');
+console.log('|---|---:|---:|---:|');
+console.log(`| Samples, minutes, latest-sample row, and their deletion | ${hubRowsPerDay(300).toLocaleString('en-US')} | ${hubRowsPerDay(10).toLocaleString('en-US')} | ${hubRowsPerDay(2).toLocaleString('en-US')} |`);
 console.log('');
-console.log('| Retained tier | D1 index rows | Chunk bytes |');
-console.log('|---|---:|---:|');
-console.log(`| Raw, 48 h | 288 rows | ${(rawHours[0].length * 288).toLocaleString('en-US')} |`);
-console.log(`| 5-minute, 1 y | 2,190 rows | ${(fiveMinuteDay.length * 2_190).toLocaleString('en-US')} |`);
-console.log(`| 1-hour, 5 y | ${hourlyChunkRows.toLocaleString('en-US')} rows | ${hourlyRetainedBytes.toLocaleString('en-US')} |`);
-console.log(`| Checkpoints | ${SERVERS.length} rows | ${(checkpointBytes * SERVERS.length).toLocaleString('en-US')} checkpoint payload |`);
-console.log(`| D1 fallback SQLite total | 2,844 rows | ${d1RetainedBytes.toLocaleString('en-US')} bytes (${(d1RetainedBytes / 1_048_576).toFixed(2)} MiB) |`);
+console.log('| Retained tier | Store | Rows, 6 servers | Chunk bytes |');
+console.log('|---|---|---:|---:|');
+console.log(`| Raw, 48 h | R2, with D1 index rows | ${288} index rows | ${(rawHours[0].length * 288).toLocaleString('en-US')} |`);
+console.log(`| 5-minute, 1 y | D1 | ${(2_190).toLocaleString('en-US')} rows | ${(fiveMinuteDay.length * 2_190).toLocaleString('en-US')} |`);
+console.log(`| 1-hour, 5 y | D1 | ${hourlyChunkRows.toLocaleString('en-US')} rows | ${hourlyRetainedBytes.toLocaleString('en-US')} |`);
+console.log(`| D1 without an R2 binding, raw included | D1 | ${(2_844 * SERVERS.length).toLocaleString('en-US')} rows | ${d1RetainedBytes.toLocaleString('en-US')} bytes (${(d1RetainedBytes / 1_048_576).toFixed(2)} MiB) |`);
 console.log('');
-console.log('| Query | Source rows read | Source buckets decoded | Output step | Output points |');
-console.log('|---|---:|---:|---:|---:|');
-for (const [label, hours, resolution, sourceRows, sourceBuckets] of [
-  ['1 h', 1, 'raw', 2, 60],
-  ['24 h', 24, 'raw', 25, 1_440],
-  ['30 d', 720, '5m', 31, 8_640],
-  ['1 y', 8_760, '1h', 13, 8_760],
-  ['5 y', 43_800, '1h', hourlyRowsRead, 43_800],
+console.log('| Query | D1 rows read | R2 objects read | Source buckets decoded | Output step | Output points |');
+console.log('|---|---:|---:|---:|---:|---:|');
+for (const [label, hours, resolution, d1Rows, r2Objects, sourceBuckets] of [
+  ['1 h', 1, 'raw', 0, 2, 720],
+  ['24 h', 24, 'raw', 0, 25, 9_000],
+  ['30 d', 720, '5m', 31, 0, 8_928],
+  ['1 y', 8_760, '1h', 13 + 31, 0, 8_760 + 8_928],
+  ['5 y', 43_800, '1h', hourlyRowsRead + 31, 0, 43_800 + 8_928],
 ]) {
   const step = chooseBucketStep(resolution, hours);
   const points = Math.min(sourceBuckets, Math.ceil(hours * 3_600_000 / step));
   const stepLabel = step < 60_000 ? `${step / 1_000} s` : `${(step / 60_000).toFixed(0)} min`;
-  console.log(`| ${label} | ${sourceRows.toLocaleString('en-US')} | ${sourceBuckets.toLocaleString('en-US')} | ${stepLabel} | ${points.toLocaleString('en-US')} |`);
+  console.log(`| ${label} | ${d1Rows.toLocaleString('en-US')} | ${r2Objects} | ${sourceBuckets.toLocaleString('en-US')} | ${stepLabel} | ${points.toLocaleString('en-US')} |`);
 }
 console.log('');
-console.log(`Chunk bytes: raw hour ${rawHours[0].length}, 5m day ${fiveMinuteDay.length}, 1h month ${hourlyMonth.length}, checkpoint ${checkpointBytes}.`);
+console.log(`Chunk bytes: raw hour ${rawHours[0].length}, 5m day ${fiveMinuteDay.length}, 1h month ${hourlyMonth.length}.`);

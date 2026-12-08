@@ -1,220 +1,80 @@
-import type { HistoryPoint, HistoryResolution, Sample } from '../shared/types.ts';
+import type { HistoryPoint, Sample } from '../shared/types.ts';
 import { PROBE_KEYS } from '../shared/types.ts';
-import {
-  DAY_MS,
-  HOUR_MS,
-  checkpointRecordTypes,
-  decodeChunk,
-  encodeChunk,
-  encodeRollupChunk,
-  sampleFromRecord,
-  sampleRecord,
-  utcDayStart,
-  utcMonthStart,
-} from './codec.ts';
-import type { ChunkRecord, StoredSample } from './codec.ts';
-import {
-  checkpointStatements,
-  readCheckpoint,
-  rollupChunkStatements,
-  sampleChunkStatements,
-} from './d1.ts';
-import type { CheckpointRow, RollupChunkRow, SampleChunkRow, SqlStatement } from './d1.ts';
-import { createRollupReducer, downsample } from './rollup.ts';
-import type { BucketStateSnapshot, NumericHistoryKey, ReducerSnapshot, RollupBucket, RollupReducer } from './rollup.ts';
+import { DAY_MS, HOUR_MS, checkpointRecordTypes, decodeChunk, decodeRollupChunk, encodeChunk, encodeRollupChunk, sampleFromRecord, sampleRecord, utcDayStart, utcMonthStart } from './codec.ts';
+import type { StoredSample } from './codec.ts';
+import { rollupChunkStatements, sampleChunkStatements } from './d1.ts';
+import type { RollupChunkRow, SampleChunkRow, SqlStatement } from './d1.ts';
+import { createRollupReducer, downsample, rollup } from './rollup.ts';
+import type { RollupBucket, RollupReducer } from './rollup.ts';
 import { planRetention, retentionCutoffs } from './retention.ts';
-import { getHistoryChunk, historyChunkKey, putHistoryChunk } from './r2.ts';
+import { MissingHistoryChunk, getHistoryChunk, historyChunkKey, putHistoryChunk } from './r2.ts';
+import { OpenHistory } from './open.ts';
+import type { OpenServerState, OpenStore } from './open.ts';
 
-const TYPES = checkpointRecordTypes();
-const CHECKPOINT_INTERVAL_MS = 10 * 60_000;
 export const RAW_SAMPLE_INTERVAL_MS = 10_000;
+/**
+ * The latest sample and the minute in progress are saved at most this often
+ * while reports keep arriving; the samples and minutes themselves are written
+ * as soon as they are accepted.
+ */
+const STATE_INTERVAL_MS = 30_000;
+/** Hour chunks closed by one tick, so a tick stays inside D1's per-invocation query limit. */
+const MAX_HOUR_CLOSES_PER_TICK = 200;
+const LEGACY_IMPORTED = 'legacy_checkpoints_imported';
+const REPAIR_QUEUE = 'rollup_repair_queue';
+const REPAIR_PLANNED = 'rollup_repair_planned_at';
 
 interface ServerState {
   latest: StoredSample | null;
-  rawHours: Map<number, Sample[]>;
+  lastSampleTs: number;
+  reportFirstTs: number;
   lastRawTs: number;
-  minuteReducer: RollupReducer;
-  minuteBuckets: RollupBucket[];
-  fiveMinuteDays: Map<number, RollupBucket[]>;
-  hourlyDays: Map<number, RollupBucket[]>;
-  lastCheckpointTs: number;
-  dirty: boolean;
+  reducer: RollupReducer;
+  pendingSamples: StoredSample[];
+  pendingMinutes: RollupBucket[];
+  flushedAt: number;
 }
 
-export interface HistoryWriterEnv {
+export interface HistoryEnv {
   DB: D1Database;
   HISTORY_BUCKET?: R2Bucket;
+}
+
+export interface HistoryWriterEnv extends HistoryEnv {
+  OPEN: OpenStore;
 }
 
 export interface TickOptions {
   maxAgeDays?: number;
   maxBytes?: number;
+  /** Applies the retention limits on this tick instead of waiting for the next hour. */
+  retentionNow?: boolean;
 }
 
 export interface TickReport {
-  checkpoints: number;
   sampleChunks: number;
   rollupChunks: number;
+  repairedDays: number;
   evictedChunks: number;
   evictedBytes: number;
+}
+
+interface ChunkRow {
+  data: ArrayBuffer;
+  r2_key: string | null;
 }
 
 function emptyState(): ServerState {
   return {
     latest: null,
-    rawHours: new Map(),
+    lastSampleTs: 0,
+    reportFirstTs: 0,
     lastRawTs: 0,
-    minuteReducer: createRollupReducer(['1m']),
-    minuteBuckets: [],
-    fiveMinuteDays: new Map(),
-    hourlyDays: new Map(),
-    lastCheckpointTs: 0,
-    dirty: false,
+    reducer: createRollupReducer(['1m']),
+    pendingSamples: [],
+    pendingMinutes: [],
+    flushedAt: 0,
   };
-}
-
-function encodeCheckpoint(state: ServerState): Uint8Array {
-  const records: ChunkRecord[] = [];
-  if (state.latest) records.push({ type: TYPES.latest, ...sampleRecord(state.latest) });
-  for (const samples of state.rawHours.values()) {
-    for (const sample of samples) records.push({ type: TYPES.raw, ...sampleRecord(sample) });
-  }
-  const snapshot = state.minuteReducer.snapshot();
-  if (snapshot.current) records.push(...stateRecords(snapshot));
-  if (snapshot.previous) {
-    records.push({
-      type: TYPES.previous,
-      ts: state.latest?.ts ?? 0,
-      net_rx: snapshot.previous.rx,
-      net_tx: snapshot.previous.tx,
-      boot_time: snapshot.previous.boot,
-    });
-  }
-  for (const buckets of state.fiveMinuteDays.values()) {
-    for (const bucket of buckets) records.push({ type: TYPES.fiveMinute, ...bucket });
-  }
-  for (const buckets of state.hourlyDays.values()) {
-    for (const bucket of buckets) records.push({ type: TYPES.hourly, ...bucket });
-  }
-  return encodeChunk('checkpoint', records);
-}
-
-function stateRecords(snapshot: ReducerSnapshot): ChunkRecord[] {
-  const current = snapshot.current!;
-  const base = { type: TYPES.state, step: snapshot.step, bucket_ts: current.ts };
-  const records: ChunkRecord[] = [{ ...base, field: 'n', count: current.n }];
-  for (const [field, sum] of current.sums) records.push({ ...base, field, sum, count: current.counts.find(([key]) => key === field)?.[1] });
-  for (const [field, max] of current.maxes) records.push({ ...base, field, max });
-  for (const field of current.nulls) records.push({ ...base, field, count: 0 });
-  for (const [field, sum] of current.lossSums) records.push({ ...base, field: `loss_${field}`, sum, count: current.lossCounts.find(([key]) => key === field)?.[1] });
-  for (const field of [0, 1, 2] as const) {
-    if (current.loadCounts[field]) records.push({ ...base, field: `load_${field}`, sum: current.loadSums[field], count: current.loadCounts[field] });
-  }
-  records.push({ ...base, field: 'net_rx_delta', sum: current.netRxDelta });
-  records.push({ ...base, field: 'net_tx_delta', sum: current.netTxDelta });
-  return records;
-}
-
-function restoreCheckpoint(bytes: Uint8Array | ArrayBuffer, state: ServerState, checkpointTs: number): void {
-  const records = decodeChunk('checkpoint', bytes);
-  const snapshot: BucketStateSnapshot = {
-    ts: 0, n: 0, sums: [], counts: [], maxes: [], nulls: [], lossSums: [], lossCounts: [],
-    loadSums: [0, 0, 0], loadCounts: [0, 0, 0], netRxDelta: 0, netTxDelta: 0,
-  };
-  let previous: ReducerSnapshot['previous'] = null;
-  for (const record of records) {
-    const type = Number(record.type);
-    if (type === TYPES.latest) state.latest = sampleFromRecord(record);
-    else if (type === TYPES.raw) {
-      const sample = sampleFromRecord(record);
-      const hour = Math.floor(sample.ts / HOUR_MS) * HOUR_MS;
-      const samples = state.rawHours.get(hour) ?? [];
-      samples.push(sample);
-      state.rawHours.set(hour, samples);
-      state.lastRawTs = Math.max(state.lastRawTs, sample.ts);
-    } else if (type === TYPES.previous) {
-      previous = {
-        rx: typeof record.net_rx === 'number' ? record.net_rx : undefined,
-        tx: typeof record.net_tx === 'number' ? record.net_tx : undefined,
-        boot: typeof record.boot_time === 'string' ? record.boot_time : '',
-      };
-    } else if (type === TYPES.fiveMinute || type === TYPES.hourly) {
-      const bucket = record as unknown as RollupBucket;
-      const days = type === TYPES.fiveMinute ? state.fiveMinuteDays : state.hourlyDays;
-      const day = utcDayStart(bucket.ts);
-      const buckets = days.get(day) ?? [];
-      buckets.push(bucket);
-      days.set(day, buckets);
-    } else if (type === TYPES.state) {
-      snapshot.ts = Number(record.bucket_ts);
-      const field = String(record.field);
-      if (field === 'n') snapshot.n = Number(record.count);
-      else if (field.startsWith('loss_')) {
-        const key = field.slice(5) as typeof PROBE_KEYS[number];
-        snapshot.lossSums.push([key, Number(record.sum)]);
-        snapshot.lossCounts.push([key, Number(record.count)]);
-      } else if (field.startsWith('load_')) {
-        const index = Number(field.slice(5)) as 0 | 1 | 2;
-        snapshot.loadSums[index] = Number(record.sum);
-        snapshot.loadCounts[index] = Number(record.count);
-      } else if (field === 'net_rx_delta') snapshot.netRxDelta = Number(record.sum);
-      else if (field === 'net_tx_delta') snapshot.netTxDelta = Number(record.sum);
-      else if (record.max !== undefined) snapshot.maxes.push([field as NumericHistoryKey, Number(record.max)]);
-      else if (record.sum !== undefined) {
-        snapshot.sums.push([field as NumericHistoryKey, Number(record.sum)]);
-        snapshot.counts.push([field as NumericHistoryKey, Number(record.count)]);
-      } else snapshot.nulls.push(field as BucketStateSnapshot['nulls'][number]);
-    }
-  }
-  if (snapshot.ts) state.minuteReducer.restore({ step: 60_000, current: snapshot, previous });
-  state.lastCheckpointTs = checkpointTs;
-}
-
-function addMinute(state: ServerState, bucket: RollupBucket): void {
-  const last = state.minuteBuckets[state.minuteBuckets.length - 1];
-  if (last && bucket.ts !== last.ts + 60_000) {
-    for (const pending of state.minuteBuckets) addFiveMinute(state, downsample([pending], 300_000)[0]!);
-    state.minuteBuckets = [];
-  }
-  state.minuteBuckets.push(bucket);
-  if (state.minuteBuckets.length === 5 && state.minuteBuckets[0]!.ts % 300_000 === 0) {
-    const five = downsample(state.minuteBuckets, 300_000)[0]!;
-    state.minuteBuckets = [];
-    addFiveMinute(state, five);
-  }
-}
-
-function addFiveMinute(state: ServerState, bucket: RollupBucket): void {
-  const day = utcDayStart(bucket.ts);
-  const buckets = state.fiveMinuteDays.get(day) ?? [];
-  buckets.push(bucket);
-  state.fiveMinuteDays.set(day, buckets);
-  if (buckets.length % 12 === 0 && buckets[0]!.ts % HOUR_MS === 0) {
-    const hour = downsample(buckets.slice(-12), HOUR_MS)[0]!;
-    addHour(state, hour);
-  }
-}
-
-function addHour(state: ServerState, bucket: RollupBucket): void {
-  const day = utcDayStart(bucket.ts);
-  const buckets = state.hourlyDays.get(day) ?? [];
-  buckets.push(bucket);
-  state.hourlyDays.set(day, buckets);
-}
-
-function flushDay(state: ServerState, day: number): void {
-  const dayEnd = day + DAY_MS;
-  const current = state.minuteReducer.snapshot().current;
-  if (current && current.ts < dayEnd) {
-    for (const bucket of state.minuteReducer.closeCurrent()) addMinute(state, bucket);
-  }
-  const minutes = state.minuteBuckets.filter((bucket) => bucket.ts < dayEnd);
-  state.minuteBuckets = state.minuteBuckets.filter((bucket) => bucket.ts >= dayEnd);
-  if (minutes.length) addFiveMinute(state, downsample(minutes, 300_000)[0]!);
-  const five = state.fiveMinuteDays.get(day);
-  if (five?.length && five.length % 12 !== 0) {
-    addHour(state, downsample(five.slice(-(five.length % 12)), HOUR_MS)[0]!);
-  }
 }
 
 async function execute(db: D1Database, statements: SqlStatement[]): Promise<void> {
@@ -240,134 +100,512 @@ export function sampleHistoryPoint(sample: Sample): HistoryPoint {
   return point;
 }
 
+function mergeSamples(stored: readonly StoredSample[], added: readonly StoredSample[]): StoredSample[] {
+  if (stored.length === 0) return [...added];
+  const byTs = new Map(stored.map((sample) => [sample.ts, sample]));
+  for (const sample of added) if (!byTs.has(sample.ts)) byTs.set(sample.ts, sample);
+  return [...byTs.values()].sort((left, right) => left.ts - right.ts);
+}
+
 export class HistoryWriter {
   private readonly states = new Map<string, ServerState>();
-  private readonly knownServerIds = new Set<string>();
+  private readonly open: OpenHistory;
   private readonly env: HistoryWriterEnv;
-  private readonly checkpointIntervalMs: number;
   private lastRetentionHour = 0;
+  private repair: Array<[string, number]> = [];
+  private repairPlannedDay = 0;
 
-  constructor(env: HistoryWriterEnv, checkpointIntervalMs = CHECKPOINT_INTERVAL_MS) {
-    if (!Number.isSafeInteger(checkpointIntervalMs) || checkpointIntervalMs <= 0) throw new RangeError('checkpoint interval must be positive');
+  constructor(env: HistoryWriterEnv) {
     this.env = env;
-    this.checkpointIntervalMs = checkpointIntervalMs;
+    this.open = new OpenHistory(env.OPEN);
   }
 
-  trackServers(serverIds: readonly string[]): void {
-    for (const serverId of serverIds) this.knownServerIds.add(serverId);
+  /** Brings over what a Hub that still wrote D1 checkpoints held open, once. */
+  async restore(): Promise<void> {
+    if (!this.open.meta(LEGACY_IMPORTED)) {
+      let rows: Array<{ server_id: string; data: ArrayBuffer }> = [];
+      try {
+        const servers = new Set((await this.env.DB.prepare('SELECT id FROM servers').all<{ id: string }>()).results.map((row) => String(row.id)));
+        rows = (await this.env.DB.prepare('SELECT server_id, data FROM checkpoints').all<{ server_id: string; data: ArrayBuffer }>()).results
+          .filter((row) => servers.has(String(row.server_id)));
+      } catch {
+        // A database that never held checkpoints has nothing to bring over.
+      }
+      const types = checkpointRecordTypes();
+      for (const row of rows) {
+        const serverId = String(row.server_id);
+        if (this.open.state(serverId)) continue;
+        try {
+          let latest: StoredSample | null = null;
+          const samples: StoredSample[] = [];
+          for (const record of decodeChunk('checkpoint', row.data)) {
+            if (Number(record.type) === types.latest) latest = sampleFromRecord(record);
+            else if (Number(record.type) === types.raw) samples.push(sampleFromRecord(record));
+          }
+          this.open.transaction(() => {
+            this.open.putSamples(serverId, samples);
+            this.open.saveState(serverId, {
+              latest,
+              lastSampleTs: latest?.ts ?? 0,
+              reportFirstTs: 0,
+              lastRawTs: samples.reduce((newest, sample) => Math.max(newest, sample.ts), 0),
+              reducer: null,
+            });
+          });
+        } catch (error) {
+          console.error('[history] an old checkpoint could not be read', serverId, error instanceof Error ? error.message : String(error));
+        }
+      }
+      this.open.setMeta(LEGACY_IMPORTED, '1');
+    }
+  }
+
+  /** Drops a server that no longer exists, so its open samples are never written. */
+  forget(serverId: string): void {
+    this.states.delete(serverId);
+    this.open.forget(serverId);
   }
 
   private memoryState(serverId: string): ServerState {
-    this.knownServerIds.add(serverId);
     let state = this.states.get(serverId);
     if (!state) {
       state = emptyState();
+      const saved = this.open.state(serverId);
+      if (saved) {
+        state.latest = saved.latest;
+        state.lastSampleTs = saved.lastSampleTs;
+        state.reportFirstTs = saved.reportFirstTs;
+        state.lastRawTs = saved.lastRawTs;
+        if (saved.reducer) state.reducer.restore(saved.reducer);
+      }
       this.states.set(serverId, state);
     }
     return state;
   }
 
-  async restore(): Promise<void> {
-    for (const table of ['servers', 'checkpoints']) {
-      try {
-        const rows = await this.env.DB.prepare(`SELECT ${table === 'servers' ? 'id' : 'server_id'} AS server_id FROM ${table}`).all<{ server_id: string }>();
-        for (const row of rows.results) this.knownServerIds.add(String(row.server_id));
-      } catch {
-        // A missing optional table must not prevent the Hub from starting.
-      }
-    }
-    await Promise.all([...this.knownServerIds].map((serverId) => this.state(serverId)));
-  }
-
-  /** Drops a server that no longer exists, so its open samples are never written. */
-  forget(serverId: string): void {
-    this.knownServerIds.delete(serverId);
-    this.states.delete(serverId);
-  }
-
   appendInMemory(serverId: string, samples: readonly StoredSample[]): void {
     const state = this.memoryState(serverId);
-    const ordered = [...samples].sort((a, b) => a.ts - b.ts);
+    const ordered = [...samples].sort((left, right) => left.ts - right.ts);
+    const newest = ordered.at(-1);
+    if (!newest) return;
+    if (state.reportFirstTs > 0 && newest.ts <= state.lastSampleTs && ordered[0]!.ts >= state.reportFirstTs) return;
+    // Nothing in the report is newer than what is stored, and it is not the
+    // last report again: the agent's clock was set back, so what it sends from
+    // now on is new.
+    if (newest.ts <= state.lastSampleTs) {
+      state.lastSampleTs = 0;
+      state.lastRawTs = 0;
+    }
+    let first: StoredSample | undefined;
     for (const sample of ordered) {
       if (!Number.isFinite(sample.ts)) throw new TypeError('sample.ts must be finite');
+      // A report that repeats the last one, because its acknowledgement was
+      // lost, carries that report's samples ahead of the new ones.
+      if (sample.ts <= state.lastSampleTs) continue;
+      state.lastSampleTs = sample.ts;
       if (state.lastRawTs === 0 || sample.ts - state.lastRawTs >= RAW_SAMPLE_INTERVAL_MS) {
-        const hour = Math.floor(sample.ts / HOUR_MS) * HOUR_MS;
-        const raw = state.rawHours.get(hour) ?? [];
-        raw.push(sample);
-        state.rawHours.set(hour, raw);
+        state.pendingSamples.push(sample);
         state.lastRawTs = sample.ts;
       }
       state.latest = sample;
-      state.dirty = true;
-      for (const bucket of state.minuteReducer.push(sample)) addMinute(state, bucket);
+      state.pendingMinutes.push(...state.reducer.push(sample));
+      first ??= sample;
     }
+    if (first) state.reportFirstTs = first.ts;
+    this.flush(serverId, state);
+  }
+
+  /** Writes every accepted increment that is still only in memory. */
+  flushPending(): void {
+    for (const [serverId, state] of this.states) this.flush(serverId, state, true);
+  }
+
+  /** Writes the accepted increments to the Hub's storage; a failure leaves them pending for the next attempt. */
+  private flush(serverId: string, state: ServerState, force = false): void {
+    const rows = state.pendingSamples.length + state.pendingMinutes.length;
+    const stateDue = force || state.flushedAt === 0 || state.lastSampleTs - state.flushedAt >= STATE_INTERVAL_MS;
+    if (rows === 0 && !stateDue) return;
+    const saved: OpenServerState = {
+      latest: state.latest,
+      lastSampleTs: state.lastSampleTs,
+      reportFirstTs: state.reportFirstTs,
+      lastRawTs: state.lastRawTs,
+      reducer: state.reducer.snapshot(),
+    };
+    try {
+      this.open.transaction(() => {
+        if (rows > 0) {
+          this.open.putSamples(serverId, state.pendingSamples);
+          this.open.putMinutes(serverId, state.pendingMinutes);
+        }
+        if (stateDue) this.open.saveState(serverId, saved);
+      });
+    } catch (error) {
+      console.error('[history] open state write failed', error instanceof Error ? error.message : String(error));
+      return;
+    }
+    state.pendingSamples = [];
+    state.pendingMinutes = [];
+    if (stateDue) state.flushedAt = state.lastSampleTs;
   }
 
   openPointsSync(serverId: string, from: number, to: number): HistoryPoint[] {
-    const state = this.states.get(serverId);
-    if (!state) return [];
-    return [...state.rawHours.values()].flat()
-      .filter((sample) => sample.ts >= from && sample.ts <= to)
-      .sort((a, b) => a.ts - b.ts)
-      .map(sampleHistoryPoint);
+    const samples = mergeSamples(this.open.samples(serverId, from, to), this.memoryState(serverId).pendingSamples.filter((sample) => sample.ts >= from && sample.ts <= to));
+    return samples.map(sampleHistoryPoint);
+  }
+
+  openMinutesSync(serverId: string, from: number, to: number): RollupBucket[] {
+    const state = this.memoryState(serverId);
+    const current = state.reducer.current();
+    const inRange = (bucket: RollupBucket) => bucket.ts >= from && bucket.ts <= to;
+    return downsample([
+      ...this.open.minutes(serverId, from, to),
+      ...state.pendingMinutes.filter(inRange),
+      ...(current && inRange(current) ? [current] : []),
+    ], 60_000);
   }
 
   latestSync(serverId: string): StoredSample | null {
-    return this.states.get(serverId)?.latest ?? null;
+    return this.memoryState(serverId).latest;
   }
 
+  /** Increments that did not reach the Hub's storage yet, or a day still waiting to be rebuilt. */
   hasPendingWork(): boolean {
+    if (this.repair?.length) return true;
     for (const state of this.states.values()) {
-      if (state.dirty || state.rawHours.size > 0 || state.fiveMinuteDays.size > 0 || state.hourlyDays.size > 0) return true;
+      if (state.pendingSamples.length || state.pendingMinutes.length) return true;
     }
     return false;
   }
 
-  retentionDue(now: number): boolean {
-    return Math.floor(now / HOUR_MS) * HOUR_MS > this.lastRetentionHour;
+  /** Whether the days to rebuild have not been looked for yet today. */
+  repairDue(now: number): boolean {
+    return this.repairPlannedDay !== utcDayStart(now) && utcDayStart(Number(this.open.meta(REPAIR_PLANNED))) !== utcDayStart(now);
   }
 
   /**
    * The newest sample in the stored raw chunks. A Hub that starts before its
-   * first checkpoint (a fresh deploy, or right after a data import) has no
-   * `latest` in memory, and the newest raw hour still carries the last report.
+   * first report (a fresh deploy, or right after a data import) has no
+   * `latest` of its own, and the newest raw hour still carries the last report.
    */
   async latestStored(serverId: string): Promise<StoredSample | null> {
     const row = await this.env.DB.prepare('SELECT data, r2_key FROM sample_chunks WHERE server_id = ? ORDER BY chunk_ts DESC LIMIT 1')
       .bind(serverId)
-      .first<{ data: ArrayBuffer; r2_key: string | null }>();
+      .first<ChunkRow>();
     if (!row) return null;
-    if (row.r2_key && !this.env.HISTORY_BUCKET) throw new Error('History chunk references R2 but HISTORY_BUCKET is not configured');
-    const data = row.r2_key ? await getHistoryChunk(this.env.HISTORY_BUCKET!, row.r2_key) : row.data;
+    let bytes: Uint8Array | ArrayBuffer;
+    try {
+      bytes = await this.chunkData(row);
+    } catch (error) {
+      if (error instanceof MissingHistoryChunk) return null;
+      throw error;
+    }
     let newest: StoredSample | null = null;
-    for (const record of decodeChunk('samples', data)) {
+    for (const record of decodeChunk('samples', bytes)) {
       const sample = sampleFromRecord(record);
       if (!newest || sample.ts > newest.ts) newest = sample;
     }
     return newest;
   }
 
-  private async state(serverId: string): Promise<ServerState> {
-    this.knownServerIds.add(serverId);
-    const existing = this.states.get(serverId);
-    if (existing) return existing;
-    const checkpoint = await readCheckpoint(this.env.DB, serverId);
-    const state = emptyState();
-    if (checkpoint) restoreCheckpoint(checkpoint.data, state, checkpoint.ts);
-    this.states.set(serverId, state);
-    return state;
+  private async chunkData(row: ChunkRow): Promise<Uint8Array | ArrayBuffer> {
+    if (!row.r2_key) return row.data;
+    if (!this.env.HISTORY_BUCKET) throw new Error('History chunk references R2 but HISTORY_BUCKET is not configured');
+    return getHistoryChunk(this.env.HISTORY_BUCKET, row.r2_key);
   }
 
-  async append(serverId: string, samples: readonly Sample[]): Promise<void> {
-    await this.state(serverId);
-    this.appendInMemory(serverId, samples);
+  private async readSamples(serverId: string, hour: number): Promise<StoredSample[]> {
+    const row = await this.env.DB.prepare('SELECT data, r2_key FROM sample_chunks WHERE server_id = ? AND chunk_ts = ?')
+      .bind(serverId, hour)
+      .first<ChunkRow>();
+    if (!row) return [];
+    return decodeChunk('samples', await this.chunkData(row)).map(sampleFromRecord);
   }
 
-  async readOpen(serverId: string, from: number, to: number, resolution: HistoryResolution, step = 300_000): Promise<HistoryPoint[]> {
-    const state = await this.state(serverId);
-    const samples = [...state.rawHours.values()].flat().filter((sample) => sample.ts >= from && sample.ts <= to).sort((a, b) => a.ts - b.ts);
-    const points = samples.map(sampleHistoryPoint);
-    return resolution === 'raw' ? points : downsample(points, step);
+  /** Where a rollup chunk's bytes are, from the index alone. */
+  private async rollupLocation(serverId: string, resolution: '5m' | '1h', chunkTs: number): Promise<string | null> {
+    const row = await this.env.DB.prepare('SELECT r2_key FROM rollup_chunks WHERE server_id = ? AND resolution = ? AND chunk_ts = ?')
+      .bind(serverId, resolution, chunkTs)
+      .first<{ r2_key: string | null }>();
+    return row?.r2_key ?? null;
+  }
+
+  private async readRollup(serverId: string, resolution: '5m' | '1h', chunkTs: number): Promise<{ buckets: RollupBucket[]; r2Key: string | null } | null> {
+    const row = await this.env.DB.prepare('SELECT data, r2_key FROM rollup_chunks WHERE server_id = ? AND resolution = ? AND chunk_ts = ?')
+      .bind(serverId, resolution, chunkTs)
+      .first<ChunkRow>();
+    if (!row) return null;
+    try {
+      return { buckets: decodeRollupChunk(await this.chunkData(row)), r2Key: row.r2_key };
+    } catch (error) {
+      // The chunk is being replaced, so only its object matters.
+      if (error instanceof MissingHistoryChunk) return { buckets: [], r2Key: row.r2_key };
+      throw error;
+    }
+  }
+
+  /** A closed day's five-minute buckets, or none when the chunk's object is gone and the day is written afresh. */
+  private async earlierBuckets(row: ChunkRow, serverId: string, day: number): Promise<RollupBucket[]> {
+    try {
+      return decodeRollupChunk(await this.chunkData(row));
+    } catch (error) {
+      if (!(error instanceof MissingHistoryChunk)) throw error;
+      console.error('[history] five-minute chunk missing from R2, rebuilt from what arrived since', serverId, day);
+      return [];
+    }
+  }
+
+  /** The raw chunks between two times, per server, as hour starts. */
+  private async rawHours(from: number, to: number): Promise<Map<string, number[]>> {
+    const rows = await this.env.DB.prepare('SELECT server_id, chunk_ts FROM sample_chunks WHERE chunk_ts >= ? AND chunk_ts < ?')
+      .bind(from, to)
+      .all<{ server_id: string; chunk_ts: number }>();
+    const hours = new Map<string, number[]>();
+    for (const row of rows.results) {
+      const serverId = String(row.server_id);
+      const list = hours.get(serverId) ?? [];
+      list.push(Number(row.chunk_ts));
+      hours.set(serverId, list);
+    }
+    return hours;
+  }
+
+  /**
+   * A day's five-minute buckets from the places the day is stored minute by
+   * minute and raw: the minutes the Hub holds, and the raw chunks of the
+   * hours that have none.
+   */
+  private async buildDay(serverId: string, day: number, rawHours: readonly number[]): Promise<RollupBucket[]> {
+    const minutes = this.open.minutes(serverId, day, day + DAY_MS - 1);
+    const covered = new Set(minutes.map((bucket) => Math.floor(bucket.ts / HOUR_MS) * HOUR_MS));
+    for (const hour of rawHours) {
+      if (hour >= day && hour < day + DAY_MS && !covered.has(hour)) minutes.push(...rollup(await this.readSamples(serverId, hour), '1m'));
+    }
+    return downsample(minutes, 300_000);
+  }
+
+  /**
+   * Rollup chunks are small and read for as long as they are kept, so they
+   * stay in D1; only the raw tier goes to R2. A chunk that an earlier Hub put
+   * in R2 is brought back with it, and its object removed.
+   */
+  private async writeRollup(rows: RollupChunkRow[], fromR2: ReadonlyArray<RollupChunkRow & { r2_key: string }> = []): Promise<void> {
+    if (rows.length === 0) return;
+    await execute(this.env.DB, rollupChunkStatements(rows));
+    await execute(this.env.DB, fromR2.map((row) => ({ sql: 'UPDATE rollup_chunks SET r2_key = NULL WHERE server_id = ? AND resolution = ? AND chunk_ts = ?', params: [row.server_id, row.resolution, row.chunk_ts] })));
+    for (const row of fromR2) {
+      if (this.env.HISTORY_BUCKET) await this.env.HISTORY_BUCKET.delete(row.r2_key);
+    }
+  }
+
+  /**
+   * A month's hourly buckets. A day whose five-minute chunk is still stored
+   * is summed up again, so data that arrived after the month closed is
+   * counted; the other days keep the hourly buckets they were closed with.
+   */
+  private async closeMonth(serverId: string, month: number): Promise<void> {
+    const monthEnd = Date.UTC(new Date(month).getUTCFullYear(), new Date(month).getUTCMonth() + 1, 1);
+    const rows = await this.env.DB.prepare("SELECT chunk_ts, data, r2_key FROM rollup_chunks WHERE server_id = ? AND resolution = '5m' AND chunk_ts >= ? AND chunk_ts < ? ORDER BY chunk_ts")
+      .bind(serverId, month, monthEnd)
+      .all<ChunkRow & { chunk_ts: number }>();
+    const days = new Set<number>();
+    const five: RollupBucket[] = [];
+    for (const row of rows.results) {
+      try {
+        five.push(...decodeRollupChunk(await this.chunkData(row)));
+        days.add(utcDayStart(Number(row.chunk_ts)));
+      } catch (error) {
+        // A day that cannot be read keeps the hourly buckets it was closed with.
+        if (!(error instanceof MissingHistoryChunk)) throw error;
+        console.error('[history] five-minute chunk missing from R2, its hours are kept from the hourly chunk', serverId, row.chunk_ts);
+      }
+    }
+    const earlier = await this.readRollup(serverId, '1h', month);
+    const kept = (earlier?.buckets ?? []).filter((bucket) => !days.has(utcDayStart(bucket.ts)));
+    if (five.length === 0 && kept.length === 0) return;
+    const hours = downsample([...kept, ...five], HOUR_MS);
+    const data = encodeRollupChunk(hours);
+    const row: RollupChunkRow = { server_id: serverId, resolution: '1h', chunk_ts: month, n: hours.length, data, bytes: data.length };
+    const inR2 = earlier?.r2Key;
+    await this.writeRollup([row], inR2 ? [{ ...row, r2_key: inR2 }] : []);
+  }
+
+  /** A month gets its hourly chunk once it is over; the open month is read from its five-minute chunks. */
+  private async closeClosedMonth(serverId: string, day: number, now: number): Promise<void> {
+    const month = utcMonthStart(day);
+    if (month < utcMonthStart(now)) await this.closeMonth(serverId, month);
+  }
+
+  /**
+   * Writes the samples of every hour that is over into its chunk. The index
+   * of the hours being closed is read once for all servers, so a tick stays
+   * inside D1's per-invocation query limit.
+   */
+  private async closeHours(serverIds: readonly string[], now: number, report: TickReport): Promise<void> {
+    const currentHour = Math.floor(now / HOUR_MS) * HOUR_MS;
+    const closing: Array<[string, number]> = [];
+    for (const serverId of serverIds) {
+      for (const hour of this.open.sampleHours(serverId, currentHour)) closing.push([serverId, hour]);
+    }
+    if (closing.length === 0) return;
+    const first = Math.min(...closing.map(([, hour]) => hour));
+    const storedRows = await this.env.DB.prepare('SELECT DISTINCT server_id, chunk_ts FROM sample_chunks WHERE chunk_ts >= ? AND chunk_ts < ?')
+      .bind(first, currentHour)
+      .all<{ server_id: string; chunk_ts: number }>();
+    const stored = new Set(storedRows.results.map((row) => `${row.server_id}\0${Number(row.chunk_ts)}`));
+    const rows: SampleChunkRow[] = [];
+    const pending = closing.slice(0, MAX_HOUR_CLOSES_PER_TICK);
+    for (const [serverId, hour] of pending) {
+      const samples = this.open.samples(serverId, hour, hour + HOUR_MS - 1);
+      if (samples.length === 0) continue;
+      let earlier: StoredSample[] = [];
+      if (stored.has(`${serverId}\0${hour}`)) {
+        try {
+          earlier = await this.readSamples(serverId, hour);
+        } catch (error) {
+          // What the lost chunk held cannot be brought back; the samples that arrived since are still written.
+          if (!(error instanceof MissingHistoryChunk)) throw error;
+          console.error('[history] raw chunk missing from R2, replaced by the samples that arrived since', serverId, hour);
+        }
+      }
+      const merged = mergeSamples(earlier, samples);
+      const data = encodeChunk('samples', merged.map(sampleRecord));
+      rows.push({ server_id: serverId, chunk_ts: hour, n: merged.length, data, bytes: data.length });
+    }
+    if (rows.length === 0) return;
+    if (this.env.HISTORY_BUCKET) {
+      for (const row of rows) {
+        const key = historyChunkKey(row.server_id, row.chunk_ts);
+        await putHistoryChunk(this.env.HISTORY_BUCKET, key, row.data);
+        row.r2_key = key;
+      }
+    }
+    await execute(this.env.DB, sampleChunkStatements(rows));
+    for (const [serverId, hour] of pending) this.open.deleteSamples(serverId, hour, hour + HOUR_MS - 1);
+    report.sampleChunks += rows.length;
+  }
+
+  /**
+   * Sums each day that is over into its five-minute chunk. Its minutes are
+   * summed with the raw chunks of the hours that have none, and with the
+   * day's earlier chunk when the day has closed before and data arrived
+   * after. The minutes are dropped only once the chunk is written.
+   */
+  private async closeDays(serverIds: readonly string[], now: number, report: TickReport): Promise<void> {
+    const currentDay = utcDayStart(now);
+    const closing: Array<[string, number]> = [];
+    for (const serverId of serverIds) {
+      const state = this.memoryState(serverId);
+      // The minute a server stopped reporting in belongs to a day that is closing too.
+      const current = state.reducer.snapshot().current;
+      if (current && current.ts < currentDay) {
+        state.pendingMinutes.push(...state.reducer.closeCurrent());
+        this.flush(serverId, state, true);
+      }
+      for (const day of this.open.minuteDays(serverId, currentDay)) closing.push([serverId, day]);
+    }
+    if (closing.length === 0) return;
+    const first = Math.min(...closing.map(([, day]) => day));
+    const earlierRows = await this.env.DB.prepare("SELECT server_id, chunk_ts, data, r2_key FROM rollup_chunks WHERE resolution = '5m' AND chunk_ts >= ? AND chunk_ts < ?")
+      .bind(first, currentDay)
+      .all<ChunkRow & { server_id: string; chunk_ts: number }>();
+    const earlier = new Map(earlierRows.results.map((row) => [`${row.server_id}\0${Number(row.chunk_ts)}`, row]));
+    const rawHours = await this.rawHours(first, currentDay);
+    const rows: RollupChunkRow[] = [];
+    const fromR2: Array<RollupChunkRow & { r2_key: string }> = [];
+    for (const [serverId, day] of closing) {
+      const fresh = await this.buildDay(serverId, day, rawHours.get(serverId) ?? []);
+      const previous = earlier.get(`${serverId}\0${day}`);
+      const five = previous ? downsample([...await this.earlierBuckets(previous, serverId, day), ...fresh], 300_000) : fresh;
+      if (five.length > 0) {
+        const data = encodeRollupChunk(five);
+        const row: RollupChunkRow = { server_id: serverId, resolution: '5m', chunk_ts: day, n: five.length, data, bytes: data.length };
+        rows.push(row);
+        if (previous?.r2_key) fromR2.push({ ...row, r2_key: previous.r2_key });
+        report.rollupChunks += 1;
+      }
+    }
+    await this.writeRollup(rows, fromR2);
+    for (const [serverId, day] of closing) this.open.deleteMinutes(serverId, day, day + DAY_MS - 1);
+    for (const [serverId, day] of closing) await this.closeClosedMonth(serverId, day, now);
+  }
+
+  /** Closes every month that has five-minute days but no hourly chunk of its own. */
+  private async closeMonths(now: number): Promise<void> {
+    const rows = await this.env.DB.prepare('SELECT server_id, resolution, chunk_ts FROM rollup_chunks WHERE chunk_ts < ?')
+      .bind(utcMonthStart(now))
+      .all<{ server_id: string; resolution: '5m' | '1h'; chunk_ts: number }>();
+    const fiveMinute = new Map<string, Set<number>>();
+    const hourly = new Set<string>();
+    for (const row of rows.results) {
+      const serverId = String(row.server_id);
+      const month = utcMonthStart(Number(row.chunk_ts));
+      if (row.resolution === '1h') hourly.add(`${serverId}\0${month}`);
+      else (fiveMinute.get(serverId) ?? fiveMinute.set(serverId, new Set()).get(serverId)!).add(month);
+    }
+    for (const [serverId, months] of fiveMinute) {
+      for (const month of months) {
+        if (!hourly.has(`${serverId}\0${month}`)) await this.closeMonth(serverId, month);
+      }
+    }
+  }
+
+  /**
+   * Rebuilds the five-minute chunks that an earlier Hub lost, from the raw
+   * chunks of the same days while those are still stored. The days to rebuild
+   * are looked for once a day, and one is rebuilt a tick, so a day of large
+   * chunks stays inside the per-invocation limits.
+   */
+  private async repairDays(now: number, report: TickReport): Promise<void> {
+    if (this.repairPlannedDay !== utcDayStart(now)) {
+      if (this.repairDue(now)) {
+        await this.planRepair(now);
+        this.open.setMeta(REPAIR_PLANNED, String(now));
+      }
+      this.repair = JSON.parse(this.open.meta(REPAIR_QUEUE) ?? '[]') as Array<[string, number]>;
+      this.repairPlannedDay = utcDayStart(now);
+    }
+    const next = this.repair[0];
+    if (!next) return;
+    const [serverId, day] = next;
+    this.repair.shift();
+    this.open.setMeta(REPAIR_QUEUE, JSON.stringify(this.repair));
+    try {
+      const five = await this.buildDay(serverId, day, (await this.rawHours(day, day + DAY_MS)).get(serverId) ?? []);
+      if (five.length > 0) {
+        const data = encodeRollupChunk(five);
+        const row: RollupChunkRow = { server_id: serverId, resolution: '5m', chunk_ts: day, n: five.length, data, bytes: data.length };
+        const inR2 = await this.rollupLocation(serverId, '5m', day);
+        await this.writeRollup([row], inR2 ? [{ ...row, r2_key: inR2 }] : []);
+        report.rollupChunks += 1;
+        await this.closeClosedMonth(serverId, day, now);
+      }
+      report.repairedDays += 1;
+    } catch (error) {
+      console.error('[history] rollup rebuild failed', serverId, day, error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /**
+   * A day is rebuilt when it has raw hours but a five-minute chunk with fewer
+   * buckets than one hour holds, which is what a Hub that lost its open state
+   * left behind. The oldest days go first: they are the first the raw tier drops.
+   */
+  private async planRepair(now: number): Promise<void> {
+    const currentDay = utcDayStart(now);
+    const firstDay = utcDayStart(now - 2 * DAY_MS);
+    const raw = await this.rawHours(firstDay, currentDay);
+    const lost = await this.env.DB.prepare("SELECT server_id, chunk_ts FROM rollup_chunks WHERE resolution = '5m' AND chunk_ts >= ? AND chunk_ts < ? AND n < 12")
+      .bind(firstDay, currentDay)
+      .all<{ server_id: string; chunk_ts: number }>();
+    const queue: Array<[string, number]> = [];
+    for (const row of lost.results) {
+      const serverId = String(row.server_id);
+      const day = Number(row.chunk_ts);
+      if ((raw.get(serverId) ?? []).some((hour) => utcDayStart(hour) === day)) queue.push([serverId, day]);
+    }
+    queue.sort((left, right) => left[1] - right[1] || left[0].localeCompare(right[0]));
+    this.open.setMeta(REPAIR_QUEUE, JSON.stringify(queue));
   }
 
   private async retentionR2Keys(now: number, maxAgeDays: number, batchSize = 500): Promise<string[]> {
@@ -392,6 +630,12 @@ export class HistoryWriter {
     return Number(row?.total ?? 0);
   }
 
+  /**
+   * Gives up what has a coarser copy first, so every span stays readable at
+   * some resolution: the raw chunks, which the five-minute chunks summarise;
+   * then the five-minute chunks of months that have their hourly chunk; and
+   * only then the rest, oldest first.
+   */
   private async evictOldest(maxBytes: number): Promise<{ chunks: number; bytes: number }> {
     if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new RangeError('maxBytes must be a positive integer');
     let chunks = 0;
@@ -400,10 +644,15 @@ export class HistoryWriter {
       const total = await this.retainedBytes();
       if (total <= maxBytes) break;
       const rows = await this.env.DB.prepare(`SELECT kind, server_id, resolution, chunk_ts, bytes, r2_key FROM (
-        SELECT 'sample' AS kind, server_id, NULL AS resolution, chunk_ts, bytes, r2_key FROM sample_chunks
+        SELECT 'sample' AS kind, server_id, NULL AS resolution, chunk_ts, bytes, r2_key, 0 AS stage FROM sample_chunks
         UNION ALL
-        SELECT 'rollup' AS kind, server_id, resolution, chunk_ts, bytes, r2_key FROM rollup_chunks
-      ) ORDER BY chunk_ts ASC, server_id ASC, kind ASC LIMIT 500`)
+        SELECT 'rollup' AS kind, server_id, resolution, chunk_ts, bytes, r2_key,
+          CASE WHEN resolution = '5m' AND EXISTS (
+            SELECT 1 FROM rollup_chunks hourly WHERE hourly.server_id = rollup_chunks.server_id AND hourly.resolution = '1h'
+              AND hourly.chunk_ts = CAST(strftime('%s', strftime('%Y-%m-01', rollup_chunks.chunk_ts / 1000, 'unixepoch')) AS INTEGER) * 1000
+          ) THEN 1 ELSE 2 END AS stage
+        FROM rollup_chunks
+      ) ORDER BY stage, chunk_ts ASC, server_id ASC, kind ASC LIMIT 500`)
         .all<{ kind: 'sample' | 'rollup'; server_id: string; resolution: '5m' | '1h' | null; chunk_ts: number; bytes: number; r2_key: string | null }>();
       if (rows.results.length === 0) break;
       let removed = 0;
@@ -427,108 +676,19 @@ export class HistoryWriter {
     return { chunks, bytes };
   }
 
-  resetRetention(): void {
-    this.lastRetentionHour = 0;
-  }
-
   async tick(now: number, options: TickOptions = {}): Promise<TickReport> {
     if (!Number.isFinite(now)) throw new TypeError('now must be finite');
-    const report: TickReport = { checkpoints: 0, sampleChunks: 0, rollupChunks: 0, evictedChunks: 0, evictedBytes: 0 };
-    const sampleRows: SampleChunkRow[] = [];
-    const rollupRows: RollupChunkRow[] = [];
-    const rawDone: Array<[string, number]> = [];
-    const fiveMinuteDone: Array<[string, number]> = [];
-    const hourlyDone: Array<[string, number]> = [];
-    const currentHour = Math.floor(now / HOUR_MS) * HOUR_MS;
-    const currentDay = utcDayStart(now);
-    const currentMonth = utcMonthStart(now);
+    const report: TickReport = { sampleChunks: 0, rollupChunks: 0, repairedDays: 0, evictedChunks: 0, evictedBytes: 0 };
+    const serverIds = this.open.servers();
+    this.flushPending();
 
-    for (const serverId of this.knownServerIds) {
-      const state = await this.state(serverId);
-      for (const [hour, samples] of state.rawHours) {
-        if (hour >= currentHour || samples.length === 0) continue;
-        const data = encodeChunk('samples', samples.map(sampleRecord));
-        sampleRows.push({ server_id: serverId, chunk_ts: hour, n: samples.length, data, bytes: data.length });
-        rawDone.push([serverId, hour]);
-      }
-      for (const day of [...state.fiveMinuteDays.keys()].sort((a, b) => a - b)) {
-        if (day >= currentDay) continue;
-        flushDay(state, day);
-        const five = state.fiveMinuteDays.get(day) ?? [];
-        if (five.length > 0) {
-          const data = encodeRollupChunk(five);
-          rollupRows.push({ server_id: serverId, resolution: '5m', chunk_ts: day, n: five.length, data, bytes: data.length });
-        }
-        fiveMinuteDone.push([serverId, day]);
-      }
-      const closedMonths = [...new Set([...state.hourlyDays.keys()]
-        .filter((day) => day < currentMonth)
-        .map(utcMonthStart))].sort((a, b) => a - b);
-      for (const month of closedMonths) {
-        const monthEnd = Date.UTC(new Date(month).getUTCFullYear(), new Date(month).getUTCMonth() + 1, 1);
-        const hours = [...state.hourlyDays.entries()]
-          .filter(([day]) => day >= month && day < monthEnd)
-          .sort(([left], [right]) => left - right)
-          .flatMap(([, buckets]) => buckets)
-          .sort((left, right) => left.ts - right.ts);
-        if (hours.length === 0) continue;
-        const data = encodeRollupChunk(hours);
-        rollupRows.push({ server_id: serverId, resolution: '1h', chunk_ts: month, n: hours.length, data, bytes: data.length });
-        hourlyDone.push([serverId, month]);
-      }
-    }
-
-    if (this.env.HISTORY_BUCKET) {
-      for (const row of sampleRows) {
-        const key = historyChunkKey(row.server_id, row.chunk_ts);
-        await putHistoryChunk(this.env.HISTORY_BUCKET, key, row.data);
-        row.r2_key = key;
-      }
-      for (const row of rollupRows) {
-        const key = historyChunkKey(row.server_id, row.chunk_ts, row.resolution);
-        await putHistoryChunk(this.env.HISTORY_BUCKET, key, row.data);
-        row.r2_key = key;
-      }
-    }
-
-    await execute(this.env.DB, [...sampleChunkStatements(sampleRows), ...rollupChunkStatements(rollupRows)]);
-    report.sampleChunks = sampleRows.length;
-    report.rollupChunks = rollupRows.length;
-    for (const [serverId, hour] of rawDone) {
-      const state = this.states.get(serverId)!;
-      state.rawHours.delete(hour);
-      state.dirty = true;
-    }
-    for (const [serverId, day] of fiveMinuteDone) {
-      const state = this.states.get(serverId)!;
-      state.fiveMinuteDays.delete(day);
-      state.dirty = true;
-    }
-    for (const [serverId, month] of hourlyDone) {
-      const state = this.states.get(serverId)!;
-      for (const day of state.hourlyDays.keys()) {
-        if (utcMonthStart(day) === month) state.hourlyDays.delete(day);
-      }
-      state.dirty = true;
-    }
-
-    const checkpoints: CheckpointRow[] = [];
-    for (const [serverId, state] of this.states) {
-      if (!state.dirty || now - state.lastCheckpointTs < this.checkpointIntervalMs) continue;
-      checkpoints.push({ server_id: serverId, ts: now, data: encodeCheckpoint(state) });
-    }
-    if (checkpoints.length) {
-      await execute(this.env.DB, checkpointStatements(checkpoints));
-      for (const checkpoint of checkpoints) {
-        const state = this.states.get(checkpoint.server_id)!;
-        state.lastCheckpointTs = checkpoint.ts;
-        state.dirty = false;
-      }
-      report.checkpoints = checkpoints.length;
-    }
+    await this.closeHours(serverIds, now, report);
+    await this.closeDays(serverIds, now, report);
+    await this.closeMonths(now);
+    await this.repairDays(now, report);
 
     const retentionHour = Math.floor(now / HOUR_MS) * HOUR_MS;
-    if (retentionHour > this.lastRetentionHour) {
+    if (retentionHour > this.lastRetentionHour || options.retentionNow) {
       const maxAgeDays = options.maxAgeDays ?? 30;
       const retention = planRetention({ now, maxAgeDays });
       const r2Keys = this.env.HISTORY_BUCKET ? await this.retentionR2Keys(now, maxAgeDays) : [];

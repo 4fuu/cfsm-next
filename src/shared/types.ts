@@ -393,6 +393,14 @@ export interface HistoryResponse {
   gaps: Array<{ from: number; to: number }>;
 }
 
+/**
+ * The most samples one report carries. An agent that could not reach the Hub
+ * sends everything it sampled since in its next report; past this many, the
+ * oldest are dropped and the newest kept. The Hub takes the same number, and
+ * writes accepted samples to its own storage before it acknowledges them.
+ */
+export const MAX_REPORT_SAMPLES = 3_600;
+
 /** The detail page's selectable ranges. The first eight are the old theme's values. */
 export const HISTORY_RANGES: ReadonlyArray<{ hours: number; label: string }> = [
   { hours: 0.167, label: '10m' },
@@ -409,6 +417,9 @@ export const HISTORY_RANGES: ReadonlyArray<{ hours: number; label: string }> = [
   { hours: 8760, label: '1y' },
   { hours: 43800, label: '5y' },
 ];
+
+/** The range a detail page opens on: a day of what was stored, at five-minute detail. */
+export const DEFAULT_HISTORY_HOURS = 24;
 
 export interface ApiError {
   error: string;

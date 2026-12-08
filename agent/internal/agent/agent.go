@@ -256,15 +256,17 @@ func (a *Agent) nextReportTime(result report.Result, now time.Time) time.Time {
 }
 
 func (a *Agent) tick(ctx context.Context) {
-	if a.gate.paused() {
-		return
-	}
 	now := a.now()
 	cfg := a.configSnapshot()
+	// A rejected report pauses sending, not sampling: the buffer keeps filling
+	// so the next accepted report carries the whole gap.
+	paused := a.gate.paused()
 	immediate := a.immediateWSReport
 	immediateAt := a.immediateRequestAt
-	a.immediateWSReport = false
-	a.immediateRequestAt = time.Time{}
+	if !paused {
+		a.immediateWSReport = false
+		a.immediateRequestAt = time.Time{}
+	}
 	reportInterval := time.Duration(cfg.ReportInterval) * time.Second
 	wssInterval := time.Duration(cfg.WSSReportInterval) * time.Second
 	postDue := a.lastPOSTAttempt.IsZero() || now.Sub(a.lastPOSTAttempt) >= reportInterval
@@ -272,6 +274,9 @@ func (a *Agent) tick(ctx context.Context) {
 	reportDue := postDue || immediate
 	if cfg.ConnectionMode == "auto" && a.wsConnected {
 		reportDue = wsDue
+	}
+	if paused {
+		reportDue = false
 	}
 	collectInterval := time.Duration(cfg.EffectiveCollectInterval()) * time.Second
 	sampleDue := a.lastCollect.IsZero() || now.Sub(a.lastCollect) >= collectInterval
@@ -339,7 +344,6 @@ func (a *Agent) tick(ctx context.Context) {
 		return
 	}
 	a.send(ctx, cfg, body, preferWS, now, m, immediateAt)
-	a.samples.clear()
 }
 
 func (a *Agent) buildBody(cfg config.Config, m metrics.Metrics, includeAuth bool, now, immediateAt time.Time) ([]byte, error) {
@@ -367,6 +371,8 @@ func (a *Agent) buildBody(cfg config.Config, m metrics.Metrics, includeAuth bool
 	return json.Marshal(body)
 }
 
+// send reports and drops the buffered samples only once the Worker has taken
+// them, so a failed attempt leaves the gap to be carried by the next one.
 func (a *Agent) send(ctx context.Context, cfg config.Config, body []byte, preferWS bool, now time.Time, m metrics.Metrics, immediateAt time.Time) {
 	meta := report.Meta{
 		Version:   a.version,
@@ -387,6 +393,7 @@ func (a *Agent) send(ctx context.Context, cfg config.Config, body []byte, prefer
 			a.lastWSHeartbeat = now
 			a.lastPOSTAttempt = now
 			a.nextWSReport = a.nextReportTime(result, receivedAt)
+			a.acceptSamples()
 			return
 		}
 		a.wsConnected = false
@@ -423,8 +430,20 @@ func (a *Agent) send(ctx context.Context, cfg config.Config, body []byte, prefer
 		a.logger.Warn("POST report failed", "error", err)
 		return
 	}
+	if result.StatusCode >= 200 && result.StatusCode < 300 {
+		a.acceptSamples()
+	}
 	a.handleResult(cfg, result, m)
-	return
+}
+
+// acceptSamples drops the samples the Worker has just taken. The ring overflows
+// silently while reports keep failing, so a report that lost its oldest samples
+// says so once.
+func (a *Agent) acceptSamples() {
+	if dropped := a.samples.dropped(); dropped > 0 {
+		a.logger.Warn("oldest samples were dropped while reporting was failing", "dropped", dropped, "kept", maxSamples)
+	}
+	a.samples.clear()
 }
 
 func (a *Agent) handleResult(cfg config.Config, result report.Result, m metrics.Metrics) {
@@ -467,7 +486,6 @@ func (a *Agent) applyConfig(current config.Config, body []byte, md5Value string,
 	a.cfg = next
 	a.cfgMu.Unlock()
 	a.collector.ResetNetwork(next.Interface)
-	a.samples.clear()
 	a.lastCollect = time.Time{}
 	a.lastMedium = time.Time{}
 	a.lastFull = time.Time{}

@@ -4,7 +4,7 @@ import type { ParsedReport, SettingsValues } from './ingest.ts';
 import { listServers, serverFromRow } from './history.ts';
 import type { StoredServer } from './history.ts';
 import { DEFAULT_SETTINGS, invalidateSettingsCache, loadSettings } from './settings.ts';
-import { createHistoryWriter, ensureHistorySchema } from './storage/api.ts';
+import { createHistoryWriter, ensureHistorySchema, ensureHistorySchemaOnce } from './storage/api.ts';
 import type { HistoryWriter } from './storage/api.ts';
 import { withD1Counters } from './counters.ts';
 import type { D1Counters } from './counters.ts';
@@ -54,7 +54,10 @@ const HOUR_MS = 3_600_000;
 const SERVER_METADATA_FLUSH_MS = 3_600_000;
 const HIDDEN_REPORT_MS = 30_000;
 const IDLE_REPORT_MS = 300_000;
+const PENDING_FLUSH_MS = 15_000;
 const BROADCAST_BATCH_MS = 220;
+/** Browsers draw the present, so a report that backfills hours sends them only its newest samples. */
+const FANOUT_SAMPLES = 30;
 const REPORT_PHASE_WINDOW_MS = 80;
 const MAX_REPORT_LEAD_MS = 100;
 const MIN_REPORT_LEAD_MS = 100;
@@ -126,13 +129,23 @@ export class Hub extends DurableObject<Env> {
   private broadcastTimer: ReturnType<typeof setTimeout> | null = null;
   private alarmAt: number | null = null;
   private alarming = false;
+  private lastMetadataFlushAt = 0;
+  private retentionRequested = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const counted = withD1Counters(env.DB);
     this.countedDb = counted.db;
     this.d1Counters = counted.counters;
-    this.writer = createHistoryWriter({ DB: this.countedDb, HISTORY_BUCKET: this.env.HISTORY_BUCKET });
+    const storage = this.ctx.storage;
+    this.writer = createHistoryWriter({
+      DB: this.countedDb,
+      HISTORY_BUCKET: this.env.HISTORY_BUCKET,
+      OPEN: {
+        rows: (sql, ...params) => storage.sql.exec(sql, ...params).toArray() as Record<string, unknown>[],
+        transaction: (closure) => storage.transactionSync(closure),
+      },
+    });
     this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS hub_servers (id TEXT PRIMARY KEY, data TEXT NOT NULL)');
     this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS hub_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
   }
@@ -166,7 +179,6 @@ export class Hub extends DurableObject<Env> {
   }
 
   private async load(): Promise<void> {
-    await ensureHistorySchema(this.countedDb);
     try { await this.writer.restore(); } catch (error) { console.warn('[hub] history restore failed', error instanceof Error ? error.message : String(error)); }
     const rows = this.ctx.storage.sql.exec('SELECT data FROM hub_servers').toArray() as Array<{ data: string }>;
     if (rows.length > 0 && this.meta('server_snapshot_version') === SERVER_SNAPSHOT_VERSION) {
@@ -183,7 +195,11 @@ export class Hub extends DurableObject<Env> {
     for (const state of this.states.values()) {
       let latest = this.writer.latest(state.server.id);
       if (!latest) {
-        try { latest = await this.writer.latestStored(state.server.id); } catch (error) { console.warn('[hub] stored sample lookup failed', error instanceof Error ? error.message : String(error)); }
+        // Only a server that has not reported since this Hub's storage began is looked up in D1.
+        try {
+          await ensureHistorySchemaOnce(this.countedDb);
+          latest = await this.writer.latestStored(state.server.id);
+        } catch (error) { console.warn('[hub] stored sample lookup failed', error instanceof Error ? error.message : String(error)); }
       }
       if (!latest) continue;
       state.metrics = normalizeMetrics(latest.metrics);
@@ -203,14 +219,24 @@ export class Hub extends DurableObject<Env> {
     for (const state of this.states.values()) {
       if (!stateOnline(state)) this.presenceNotified.add(state.server.id);
     }
+    this.lastMetadataFlushAt = Number(this.meta('last_server_metadata_flush') ?? 0);
     this.alarmAt = await this.ctx.storage.getAlarm();
     if (!this.alarming) await this.ensureAlarm();
   }
 
+  /**
+   * The next UTC hour closes the open hour chunks, so that is when the alarm
+   * is due unless something cannot wait: accepted samples still to be written
+   * to the Hub's storage, a server about to turn offline, or the hourly write
+   * of the servers' last-seen times.
+   */
   private nextAlarmDelay(now = Date.now()): number {
-    let delay = this.writer.hasPendingWork() || this.pendingServerTimes.size > 0
-      ? ALARM_MS
-      : Math.max(1_000, (Math.floor(now / HOUR_MS) + 1) * HOUR_MS - now + 1_000);
+    let delay = Math.max(1_000, (Math.floor(now / HOUR_MS) + 1) * HOUR_MS - now + 1_000);
+    if (this.writer.hasPendingWork() || this.writer.repairDue(now)) delay = Math.min(delay, PENDING_FLUSH_MS);
+    if (this.retentionRequested) delay = 1_000;
+    if (this.pendingServerTimes.size > 0) {
+      delay = Math.min(delay, Math.max(1_000, this.lastMetadataFlushAt + SERVER_METADATA_FLUSH_MS - now + 1_000));
+    }
     for (const state of this.states.values()) {
       if (state.lastSeenTs === 0 || this.presenceNotified.has(state.server.id)) continue;
       delay = Math.min(delay, Math.max(1_000, state.lastSeenTs + onlineThreshold(state.server) + 1_000 - now));
@@ -250,7 +276,7 @@ export class Hub extends DurableObject<Env> {
     }
     invalidateSettingsCache(this.countedDb);
     this.settings = await loadSettings(this.countedDb);
-    this.writer.resetRetention();
+    this.retentionRequested = true;
     this.alarmAt = await this.ctx.storage.getAlarm();
     await this.ensureAlarm();
     this.setMeta('settings', JSON.stringify(this.settings));
@@ -403,6 +429,9 @@ export class Hub extends DurableObject<Env> {
       const nextWssReportAt = nextWatchReportAt(state.server, tier, serverTime, state.latencyMs);
       this.send(ws, { type: 'watch', ts: serverTime, serverId: attachment.serverId, active, tier, nextWssReportAt, serverTime });
     }
+    // Reports are about to slow down, so what the last fast ones accepted is
+    // written now rather than left in memory until the next report.
+    this.writer.flushPending();
   }
 
   private requestImmediateReport(ids?: string[]): void {
@@ -483,7 +512,7 @@ export class Hub extends DurableObject<Env> {
       this.pendingServerTimes.set(report.id, { lastSampleTs: latest.ts, lastSeenTs: now });
       this.broadcastChanged([report.id], [{
         serverId: report.id,
-        samples: wireSamples.map((sample) => ({
+        samples: wireSamples.slice(-FANOUT_SAMPLES).map((sample) => ({
           ts: sample.ts,
           data: { ...sample.metrics, last_updated: sample.ts, last_seen_ts: now, is_online: true } as Record<string, unknown>,
         })),
@@ -495,6 +524,7 @@ export class Hub extends DurableObject<Env> {
 
   private async flushServerMetadata(now: number): Promise<void> {
     const lastFlush = Number(this.meta('last_server_metadata_flush') ?? 0);
+    this.lastMetadataFlushAt = lastFlush;
     if (now - lastFlush < SERVER_METADATA_FLUSH_MS) return;
     const statements: D1PreparedStatement[] = [];
     for (const [id, times] of this.pendingServerTimes) {
@@ -503,6 +533,7 @@ export class Hub extends DurableObject<Env> {
     if (statements.length === 0) return;
     await this.countedDb.batch(statements);
     this.pendingServerTimes.clear();
+    this.lastMetadataFlushAt = now;
     this.setMeta('last_server_metadata_flush', String(now));
   }
 
@@ -513,10 +544,13 @@ export class Hub extends DurableObject<Env> {
       await this.ensureLoaded();
       const now = Date.now();
       this.flushPresence();
+      await ensureHistorySchema(this.countedDb);
       await this.writer.tick(now, {
         maxAgeDays: Number(this.settings.history_retention_days ?? 30),
         maxBytes: Number(this.settings.history_max_mb ?? 500) * 1_048_576,
+        retentionNow: this.retentionRequested,
       });
+      this.retentionRequested = false;
       await this.flushServerMetadata(now);
     } catch (error) {
       console.warn('[hub] alarm maintenance failed', error instanceof Error ? error.message : String(error));
@@ -585,7 +619,8 @@ export class Hub extends DurableObject<Env> {
       const points = this.writer.openPoints(id, from, to);
       if (url.pathname === '/history/server') {
         const state = this.states.get(id);
-        return Response.json({ points, server: state ? this.liveServer(state) : null }, { headers: { 'cache-control': 'no-store' } });
+        // The minute a range starts in is whole, so it is read from its first second.
+        return Response.json({ points, minutes: this.writer.openMinutes(id, Math.floor(from / 60_000) * 60_000, to), server: state ? this.liveServer(state) : null }, { headers: { 'cache-control': 'no-store' } });
       }
       return Response.json({ points }, { headers: { 'cache-control': 'no-store' } });
     }

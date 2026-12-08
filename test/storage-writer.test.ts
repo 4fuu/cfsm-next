@@ -2,10 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
-import { DAY_MS, HOUR_MS, decodeRollupChunk, encodeChunk, sampleRecord } from '../src/storage/codec.ts';
+import { DAY_MS, HOUR_MS, decodeRollupChunk, encodeChunk, encodeRollupChunk, sampleRecord, utcDayStart } from '../src/storage/codec.ts';
 import { HISTORY_SCHEMA_SQL } from '../src/storage/d1.ts';
 import { createHistoryWriter, queryHistory } from '../src/storage/api.ts';
-import type { HistoryEnv, HistoryWriter } from '../src/storage/api.ts';
+import type { HistoryEnv, HistoryWriter, HistoryWriterEnv } from '../src/storage/api.ts';
+import { ObjectStorage } from './object-storage.ts';
 
 class D1Adapter {
   readonly db = new DatabaseSync(':memory:');
@@ -61,35 +62,44 @@ class MemoryR2Bucket {
 
 function env(bucket?: MemoryR2Bucket) {
   const db = new D1Adapter();
-  return { db, binding: { DB: db, ...(bucket ? { HISTORY_BUCKET: bucket as unknown as R2Bucket } : {}) } as unknown as HistoryEnv };
+  const binding = {
+    DB: db,
+    OPEN: new ObjectStorage(),
+    ...(bucket ? { HISTORY_BUCKET: bucket as unknown as R2Bucket } : {}),
+  } as unknown as HistoryWriterEnv;
+  return { db, binding };
 }
 
 function sample(ts: number, cpu: number) {
   return { ts, metrics: { cpu, load_avg: '0.10 0.20 0.30', net_rx: 1_000 + ts / 1_000, net_tx: 2_000 + ts / 1_000, boot_time: 'boot' } };
 }
 
-test('append is memory-only and checkpoints restore the open hour', async () => {
+function chunkCounts(db: D1Adapter): { samples: number; fiveMinute: Record<string, number>; hourly: Record<string, number> } {
+  const sum = (sql: string) => Object.fromEntries((db.db.prepare(sql).all() as Array<{ day: number; total: number }>).map((row) => [new Date(Number(row.day)).toISOString().slice(5, 10), Number(row.total)]));
+  return {
+    samples: (db.db.prepare('SELECT COALESCE(SUM(n), 0) AS n FROM sample_chunks').get() as { n: number }).n,
+    fiveMinute: sum("SELECT chunk_ts AS day, n AS total FROM rollup_chunks WHERE resolution = '5m'"),
+    hourly: sum("SELECT chunk_ts AS day, n AS total FROM rollup_chunks WHERE resolution = '1h'"),
+  };
+}
+
+test('append touches only the Hub storage, and a restarted writer keeps what was accepted', async () => {
   const { db, binding } = env();
   const now = Date.UTC(2026, 0, 1, 12);
   const writer = createHistoryWriter(binding);
   await writer.restore();
   writer.append('server', [sample(now, 1), sample(now + 60_000, 2)]);
-  assert.equal((db.db.prepare('SELECT COUNT(*) AS n FROM checkpoints').get() as { n: number }).n, 0);
   await writer.tick(now);
-  assert.equal((db.db.prepare('SELECT COUNT(*) AS n FROM checkpoints').get() as { n: number }).n, 1);
-  await writer.append('server', [sample(now + 120_000, 3)]);
-  await writer.tick(now + 9 * 60_000);
-  assert.equal((db.db.prepare('SELECT COUNT(*) AS n FROM checkpoints').get() as { n: number }).n, 1);
-  await writer.tick(now + 10 * 60_000);
-  assert.equal((db.db.prepare('SELECT ts FROM checkpoints').get() as { ts: number }).ts, now + 10 * 60_000);
+  assert.equal((db.db.prepare('SELECT COUNT(*) AS n FROM sample_chunks').get() as { n: number }).n, 0);
+
   const restarted = createHistoryWriter(binding);
   await restarted.restore();
-  assert.equal(restarted.latest('server')?.metrics.cpu, 3);
+  assert.equal(restarted.latest('server')?.metrics.cpu, 2);
   const open = restarted.openPoints('server', now, now + 3_600_000);
-  assert.deepEqual(open.map((point) => point.cpu), [1, 2, 3]);
-  const history = await queryHistory(binding, { id: 'server', hours: 1, now: now + 10 * 60_000, open });
+  assert.deepEqual(open.map((point) => point.cpu), [1, 2]);
+  const history = await queryHistory(binding, { id: 'server', hours: 1, now: now + 10 * 60_000, open, openMinutes: restarted.openMinutes('server', now, now + 3_600_000) });
   assert.equal(history.resolution, 'raw');
-  assert.deepEqual(history.points.map((point) => point.cpu), [1, 2, 3]);
+  assert.deepEqual(history.points.map((point) => point.cpu), [1, 2]);
 });
 
 test('closed chunks live in R2 while D1 keeps the readable index', async () => {
@@ -129,56 +139,91 @@ test('retention removes expired R2 objects after deleting their D1 index rows', 
   assert.equal((db.db.prepare('SELECT COUNT(*) AS n FROM sample_chunks').get() as { n: number }).n, 0);
 });
 
-test('size retention evicts the oldest chunks first and removes their R2 objects', async () => {
+test('retention runs on the first tick of an hour and again when a settings save asks for it', async () => {
+  const { db, binding } = env();
+  const now = Date.UTC(2026, 0, 3, 12, 7);
+  const expiredTs = Math.floor((now - 49 * HOUR_MS) / HOUR_MS) * HOUR_MS;
+  const insert = db.db.prepare('INSERT INTO sample_chunks (server_id, chunk_ts, n, data) VALUES (?, ?, 1, ?)');
+  insert.run('server', expiredTs, encodeChunk('samples', [sampleRecord(sample(expiredTs, 1))]));
+  const writer = createHistoryWriter(binding);
+  await writer.restore();
+  await writer.tick(now);
+  assert.equal((db.db.prepare('SELECT COUNT(*) AS n FROM sample_chunks').get() as { n: number }).n, 0);
+
+  insert.run('server', expiredTs, encodeChunk('samples', [sampleRecord(sample(expiredTs, 2))]));
+  await writer.tick(now + 60_000);
+  assert.equal((db.db.prepare('SELECT COUNT(*) AS n FROM sample_chunks').get() as { n: number }).n, 1);
+  await writer.tick(now + 120_000, { retentionNow: true });
+  assert.equal((db.db.prepare('SELECT COUNT(*) AS n FROM sample_chunks').get() as { n: number }).n, 0);
+});
+
+test('size retention gives up the raw chunks before any rollup, oldest first', async () => {
   const bucket = new MemoryR2Bucket();
   const { db, binding } = env(bucket);
   const now = Date.UTC(2026, 0, 3, 12);
-  const rows = [
-    { ts: Date.UTC(2026, 0, 2, 1), key: 'history/v1/samples/server/old.bin' },
-    { ts: Date.UTC(2026, 0, 2, 2), key: 'history/v1/samples/server/middle.bin' },
-    { ts: Date.UTC(2026, 0, 2, 3), key: 'history/v1/samples/server/new.bin' },
-  ];
-  const insert = db.db.prepare('INSERT INTO sample_chunks (server_id, chunk_ts, n, data, r2_key, bytes) VALUES (?, ?, 1, ?, ?, 60)');
-  for (const row of rows) {
-    bucket.objects.set(row.key, new Uint8Array(60));
-    insert.run('server', row.ts, new Uint8Array(), row.key);
+  const day = Date.UTC(2026, 0, 2);
+  const insertSample = db.db.prepare('INSERT INTO sample_chunks (server_id, chunk_ts, n, data, r2_key, bytes) VALUES (?, ?, 1, ?, ?, 60)');
+  const insertRollup = db.db.prepare("INSERT INTO rollup_chunks (server_id, resolution, chunk_ts, n, data, bytes) VALUES (?, '5m', ?, 12, ?, 60)");
+  insertRollup.run('server', day, encodeRollupChunk([{ ts: day, n: 1, cpu: 1 }]));
+  const hours = [Date.UTC(2026, 0, 3, 9), Date.UTC(2026, 0, 3, 10), Date.UTC(2026, 0, 3, 11)];
+  for (const hour of hours) {
+    const key = `history/v1/samples/server/${hour}.bin`;
+    bucket.objects.set(key, new Uint8Array(60));
+    insertSample.run('server', hour, new Uint8Array(), key);
   }
   const writer = createHistoryWriter(binding);
   await writer.restore();
-  await writer.tick(now, { maxAgeDays: 30, maxBytes: 100 });
-  assert.deepEqual([...bucket.objects.keys()], [rows[2]!.key]);
-  assert.deepEqual((db.db.prepare('SELECT chunk_ts FROM sample_chunks').all() as Array<{ chunk_ts: number }>).map((row) => row.chunk_ts), [rows[2]!.ts]);
+  const report = await writer.tick(now, { maxAgeDays: 30, maxBytes: 150 });
+
+  assert.equal(report.evictedChunks, 2);
+  const raw = (db.db.prepare('SELECT chunk_ts FROM sample_chunks').all() as Array<{ chunk_ts: number }>).map((row) => row.chunk_ts);
+  assert.deepEqual(raw, [hours[2]]);
+  assert.deepEqual([...bucket.objects.keys()], [`history/v1/samples/server/${hours[2]}.bin`]);
+  assert.equal((db.db.prepare("SELECT COUNT(*) AS n FROM rollup_chunks WHERE resolution = '5m'").get() as { n: number }).n, 1);
+
+  await writer.tick(now, { maxAgeDays: 30, maxBytes: 100, retentionNow: true });
+  assert.equal((db.db.prepare('SELECT COUNT(*) AS n FROM sample_chunks').get() as { n: number }).n, 0);
+  assert.equal((db.db.prepare('SELECT COUNT(*) AS n FROM rollup_chunks').get() as { n: number }).n, 1);
+  await writer.tick(now, { maxAgeDays: 30, maxBytes: 10, retentionNow: true });
+  assert.equal((db.db.prepare('SELECT COUNT(*) AS n FROM rollup_chunks').get() as { n: number }).n, 0);
 });
 
-test('raw history keeps a ten-second cadence while live state keeps every sample', async () => {
+test('size retention keeps the five-minute days of a month that has no hourly copy yet', async () => {
+  const { db, binding } = env();
+  const now = Date.UTC(2026, 2, 15, 12);
+  const maxAgeDays = 90;
+  const openMonth = Date.UTC(2026, 2, 1);
+  const closedMonth = Date.UTC(2026, 1, 1);
+  const insert = db.db.prepare("INSERT INTO rollup_chunks (server_id, resolution, chunk_ts, n, data, bytes) VALUES (?, ?, ?, 12, ?, 60)");
+  insert.run('server', '1h', closedMonth, encodeRollupChunk([{ ts: closedMonth, n: 1 }]));
+  insert.run('server', '5m', closedMonth + 5 * DAY_MS, encodeRollupChunk([{ ts: closedMonth, n: 1 }]));
+  insert.run('server', '5m', openMonth + 5 * DAY_MS, encodeRollupChunk([{ ts: openMonth, n: 1 }]));
+  const writer = createHistoryWriter(binding);
+  await writer.restore();
+  // The limit leaves room for two of the three chunks.
+  await writer.tick(now, { maxAgeDays, maxBytes: 120 });
+
+  const left = (db.db.prepare('SELECT resolution, chunk_ts FROM rollup_chunks ORDER BY chunk_ts').all() as Array<{ resolution: string; chunk_ts: number }>)
+    .map((row) => [row.resolution, row.chunk_ts]);
+  assert.deepEqual(left, [['1h', closedMonth], ['5m', openMonth + 5 * DAY_MS]]);
+});
+
+test('raw history keeps a ten-second cadence while the Hub holds every sample for the rollups', async () => {
   const { binding } = env();
   const start = Date.UTC(2026, 0, 1, 12);
   const writer = createHistoryWriter(binding);
   await writer.restore();
   writer.append('server', Array.from({ length: 11 }, (_, index) => sample(start + index * 2_000, index)));
-  assert.equal(writer.hasPendingWork(), true);
+  assert.equal(writer.hasPendingWork(), false);
   assert.equal(writer.latest('server')?.metrics.cpu, 10);
   assert.deepEqual(writer.openPoints('server', start, start + 30_000).map((point) => point.cpu), [0, 5, 10]);
+  // The minute in progress already reads as a bucket of its own.
+  assert.deepEqual(writer.openMinutes('server', start, start + 60_000).map((bucket) => bucket.n), [11]);
+  writer.append('server', [sample(start + 61_000, 11)]);
+  assert.deepEqual(writer.openMinutes('server', start, start + 2 * 60_000).map((bucket) => [bucket.n, bucket.cpu]), [[11, 5], [1, 11]]);
 });
 
-test('retention runs on the first tick after an hour boundary, not only an exact timestamp', async () => {
-  const { db, binding } = env();
-  const now = Date.UTC(2026, 0, 1, 12, 7);
-  const oldTs = Math.floor((now - 49 * HOUR_MS) / HOUR_MS) * HOUR_MS;
-  const recentTs = Math.floor((now - HOUR_MS) / HOUR_MS) * HOUR_MS;
-  const insert = db.db.prepare('INSERT INTO sample_chunks (server_id, chunk_ts, n, data) VALUES (?, ?, 1, ?)');
-  insert.run('server', oldTs, encodeChunk('samples', [sampleRecord(sample(oldTs, 1))]));
-  insert.run('server', recentTs, encodeChunk('samples', [sampleRecord(sample(recentTs, 2))]));
-  const writer = createHistoryWriter(binding);
-  await writer.restore();
-  assert.equal(writer.retentionDue(now), true);
-  await writer.tick(now);
-  assert.equal(writer.retentionDue(now), false);
-  const rows = db.db.prepare('SELECT chunk_ts FROM sample_chunks ORDER BY chunk_ts').all() as Array<{ chunk_ts: number }>;
-  assert.deepEqual(rows.map((row) => row.chunk_ts), [recentTs]);
-});
-
-test('tick keeps the open hourly month in the checkpoint', async () => {
+test('a day closes into five-minute buckets that a restarted Hub still sums up into an hourly month', async () => {
   const { db, binding } = env();
   const start = Date.UTC(2026, 0, 1);
   const writer = createHistoryWriter(binding);
@@ -193,7 +238,7 @@ test('tick keeps the open hourly month in the checkpoint', async () => {
   await restarted.restore();
   const history = await queryHistory(binding, { id: 'server', hours: 43_800, now: start + DAY_MS + HOUR_MS });
   assert.equal(history.resolution, '1h');
-  assert.equal(history.points[0]?.n, 1_440);
+  assert.equal(history.points.reduce((sum, point) => sum + (point.n ?? 0), 0), 1_440);
 });
 
 test('a closed month is one hourly D1 row and serves ranges longer than a year', async () => {
@@ -203,7 +248,7 @@ test('a closed month is one hourly D1 row and serves ranges longer than a year',
   await writer.restore();
   const samples = Array.from({ length: 31 * 1_440 }, (_, index) => sample(start + index * 60_000, index % 100));
   writer.append('server', samples);
-  await writer.tick(Date.UTC(2026, 1, 1), { maxAgeDays: 3_650 });
+  for (let tick = 0; tick < 4; tick += 1) await writer.tick(Date.UTC(2026, 1, 1), { maxAgeDays: 3_650 });
 
   const rows = db.db.prepare("SELECT chunk_ts, n, data FROM rollup_chunks WHERE resolution = '1h'").all() as Array<{ chunk_ts: number; n: number; data: Uint8Array }>;
   assert.equal(rows.length, 1);
@@ -217,8 +262,143 @@ test('a closed month is one hourly D1 row and serves ranges longer than a year',
   assert.equal(history.points.reduce((sum, point) => sum + (point.n ?? 0), 0), samples.length);
 });
 
-async function seedClosedDays(binding: HistoryEnv, count: number): Promise<HistoryWriter> {
+/**
+ * The Hub is evicted whenever it is quiet for a while, so with reports five
+ * minutes apart it starts afresh for nearly every report. Nothing it accepted
+ * may depend on the Hub staying in memory.
+ */
+test('a Hub that restarts between its reports loses no sample and keeps every rollup', async () => {
+  const { db, binding } = env();
+  const start = Date.UTC(2026, 11, 6, 14);
+  let writer: HistoryWriter = createHistoryWriter(binding);
+  await writer.restore();
+  let pending: ReturnType<typeof sample>[] = [];
+  let sinceReport = 0;
+  let lifetime = 0;
+  const end = start + 34 * HOUR_MS;
+  for (let now = start, index = 0; now < end; now += 2_000, index += 1) {
+    pending.push(sample(now, index));
+    sinceReport += 2_000;
+    lifetime += 2_000;
+    if (sinceReport >= 5 * 60_000) {
+      writer.append('server', pending);
+      pending = [];
+      sinceReport = 0;
+    }
+    if ((now - start) % (5 * 60_000) === 4 * 60_000 + 58_000) await writer.tick(now);
+    if (lifetime >= 7 * 60_000) {
+      writer = createHistoryWriter(binding);
+      await writer.restore();
+      lifetime = 0;
+    }
+  }
+  writer.append('server', pending);
+  await writer.tick(end + 5 * 60_000);
+
+  // Ten hours of the first day and a whole second day, one stored sample every ten seconds.
+  assert.deepEqual(chunkCounts(db), { samples: 12_240, fiveMinute: { '12-06': 120, '12-07': 288 }, hourly: {} });
+  const history = await queryHistory(binding, { id: 'server', hours: 72, now: end + 5 * 60_000 });
+  assert.equal(history.resolution, '5m');
+  assert.ok(history.gaps.every((gap) => gap.to <= start || gap.from >= end));
+  assert.equal(history.points.reduce((sum, point) => sum + (point.n ?? 0), 0), 61_200);
+});
+
+test('samples that arrive after their hour and day closed are added to the closed chunks', async () => {
+  const { db, binding } = env();
+  const start = Date.UTC(2026, 0, 1, 10);
   const writer = createHistoryWriter(binding);
+  await writer.restore();
+  writer.append('server', [sample(start, 1), sample(start + 60_000, 2)]);
+  await writer.tick(start + 3 * HOUR_MS);
+  assert.equal(chunkCounts(db).samples, 2);
+
+  // An agent that could not reach the Hub for a while sends what it sampled
+  // in the meantime, and some of it belongs to the hour that closed meanwhile.
+  writer.append('server', [sample(start + 120_000, 3), sample(start + 180_000, 4)]);
+  await writer.tick(start + 3 * HOUR_MS);
+  assert.equal((db.db.prepare('SELECT n FROM sample_chunks').get() as { n: number }).n, 4);
+  await writer.tick(start + DAY_MS + HOUR_MS);
+  const five = db.db.prepare("SELECT n FROM rollup_chunks WHERE resolution = '5m'").get() as { n: number };
+  assert.equal(five.n, 1);
+});
+
+test('a day whose five-minute chunk an earlier Hub lost is rebuilt from its raw hours', async () => {
+  const { db, binding } = env();
+  const day = Date.UTC(2026, 11, 5);
+  const earlier = createHistoryWriter(binding);
+  await earlier.restore();
+  earlier.append('server', Array.from({ length: 3 * 360 }, (_, index) => sample(day + index * 10_000, 20)));
+  await earlier.tick(day + 4 * HOUR_MS);
+  assert.equal(chunkCounts(db).samples, 1_080);
+  // What a Hub that lost its open state left of that day: a single bucket that is really an hour.
+  db.db.prepare("INSERT INTO rollup_chunks (server_id, resolution, chunk_ts, n, data, bytes) VALUES (?, '5m', ?, 1, ?, 573)")
+    .run('server', day, encodeRollupChunk([{ ts: day, n: 1_080, cpu: 99 }]));
+
+  const later = createHistoryWriter({ ...binding, OPEN: new ObjectStorage() } as HistoryWriterEnv);
+  await later.restore();
+  const report = await later.tick(day + DAY_MS + 6 * HOUR_MS);
+  assert.equal(report.repairedDays, 1);
+  const five = db.db.prepare("SELECT n, data FROM rollup_chunks WHERE resolution = '5m'").get() as { n: number; data: Uint8Array };
+  const buckets = decodeRollupChunk(five.data);
+  assert.equal(five.n, 36);
+  assert.equal(buckets.reduce((sum, bucket) => sum + bucket.n, 0), 1_080);
+  assert.deepEqual([...new Set(buckets.map((bucket) => bucket.cpu))], [20]);
+  assert.equal((await later.tick(day + DAY_MS + 6 * HOUR_MS)).repairedDays, 0);
+});
+
+test('a report that is sent again after a lost acknowledgement is stored once', async () => {
+  const { binding } = env();
+  const start = Date.UTC(2026, 0, 1, 12);
+  const writer = createHistoryWriter(binding);
+  await writer.restore();
+  const report = [sample(start, 1), sample(start + 10_000, 2)];
+  writer.append('server', report);
+  writer.append('server', report);
+  // The next report repeats the unacknowledged one ahead of its own samples.
+  writer.append('server', [...report, sample(start + 20_000, 3)]);
+  assert.deepEqual(writer.openPoints('server', start, start + HOUR_MS).map((point) => point.cpu), [1, 2, 3]);
+  // The minute in progress reads as a bucket of its own before it closes.
+  assert.deepEqual(writer.openMinutes('server', start, start + HOUR_MS).map((bucket) => bucket.n), [3]);
+
+  // A clock set back is not a resend: the samples after it are new.
+  writer.append('server', [sample(start - DAY_MS, 4)]);
+  assert.deepEqual(writer.openPoints('server', start - DAY_MS, start + HOUR_MS).map((point) => point.cpu), [4, 1, 2, 3]);
+  writer.append('server', [sample(start + 30_000, 5)]);
+  assert.deepEqual(writer.openPoints('server', start - DAY_MS, start + HOUR_MS).map((point) => point.cpu), [4, 1, 2, 3, 5]);
+});
+
+test('query fills the open day from the Hub minutes and still reports real holes', async () => {
+  const liveEnv = env();
+  const liveWriter = await seedClosedDays(liveEnv.binding, 5);
+  const currentDay = Date.UTC(2026, 0, 6);
+  const now = currentDay + 12.5 * HOUR_MS;
+  liveWriter.append('server', Array.from({ length: 750 }, (_, minute) => sample(currentDay + minute * 60_000, minute % 100)));
+  await liveWriter.tick(now);
+  const open = liveWriter.openPoints('server', currentDay + 12 * HOUR_MS, now);
+  const minutes = liveWriter.openMinutes('server', currentDay, now);
+  const filled = await queryHistory(liveEnv.binding, { id: 'server', hours: 96, now, open, openMinutes: minutes });
+  assert.deepEqual(filled.gaps, []);
+  assert.equal(filled.points.at(-1)?.n, 5);
+  // Without what the Hub holds, the open day is a gap rather than silently missing.
+  const bare = await queryHistory(liveEnv.binding, { id: 'server', hours: 96, now });
+  assert.deepEqual(bare.gaps, [{ from: currentDay, to: now }]);
+
+  const holeEnv = env();
+  const holeWriter = await seedClosedDays(holeEnv.binding, 5);
+  const beforeHole = Array.from({ length: 600 }, (_, minute) => sample(currentDay + minute * 60_000, minute % 100));
+  const afterHole = Array.from({ length: 30 }, (_, minute) => sample(currentDay + (720 + minute) * 60_000, minute % 100));
+  holeWriter.append('server', [...beforeHole, ...afterHole]);
+  await holeWriter.tick(now);
+  const response = await queryHistory(holeEnv.binding, {
+    id: 'server', hours: 96, now,
+    open: holeWriter.openPoints('server', currentDay, now),
+    openMinutes: holeWriter.openMinutes('server', currentDay, now),
+  });
+  assert.ok(response.gaps.some((gap) => gap.from === currentDay + 10 * HOUR_MS && gap.to === currentDay + 12 * HOUR_MS));
+});
+
+async function seedClosedDays(binding: HistoryEnv, count: number): Promise<HistoryWriter> {
+  const writer = createHistoryWriter(binding as HistoryWriterEnv);
   await writer.restore();
   const start = Date.UTC(2026, 0, 1);
   for (let day = 0; day < count; day += 1) {
@@ -229,26 +409,108 @@ async function seedClosedDays(binding: HistoryEnv, count: number): Promise<Histo
   return writer;
 }
 
-test('query fills the current day from checkpoints and still reports real holes', async () => {
-  const liveEnv = env();
-  const liveWriter = await seedClosedDays(liveEnv.binding, 5);
-  const currentDay = Date.UTC(2026, 0, 6);
-  const now = currentDay + 12.5 * HOUR_MS;
-  liveWriter.append('server', Array.from({ length: 750 }, (_, minute) => sample(currentDay + minute * 60_000, minute % 100)));
-  await liveWriter.tick(now);
-  const open = liveWriter.openPoints('server', currentDay + 12 * HOUR_MS, now);
-  for (const supplied of [open, undefined]) {
-    const response = await queryHistory(liveEnv.binding, { id: 'server', hours: 96, now, open: supplied });
-    assert.deepEqual(response.gaps, []);
-    assert.equal(response.points.at(-1)?.n, 5);
-  }
+test('a Hub that still wrote D1 checkpoints brings their open samples over once', async () => {
+  const { db, binding } = env();
+  const hour = utcDayStart(Date.UTC(2026, 0, 4)) + 10 * HOUR_MS;
+  const legacy = encodeChunk('checkpoint', [
+    { type: 1, ts: hour + 60_000, cpu: 7 },
+    { type: 2, ts: hour, cpu: 5 },
+    { type: 2, ts: hour + 60_000, cpu: 7 },
+  ]);
+  db.db.prepare('CREATE TABLE checkpoints (server_id TEXT PRIMARY KEY, ts INTEGER NOT NULL, data BLOB NOT NULL) WITHOUT ROWID').run();
+  db.db.prepare('INSERT INTO checkpoints (server_id, ts, data) VALUES (?, ?, ?)').run('server', hour, legacy);
 
-  const holeEnv = env();
-  const holeWriter = await seedClosedDays(holeEnv.binding, 5);
-  const beforeHole = Array.from({ length: 600 }, (_, minute) => sample(currentDay + minute * 60_000, minute % 100));
-  const afterHole = Array.from({ length: 30 }, (_, minute) => sample(currentDay + (720 + minute) * 60_000, minute % 100));
-  holeWriter.append('server', [...beforeHole, ...afterHole]);
-  await holeWriter.tick(now);
-  const response = await queryHistory(holeEnv.binding, { id: 'server', hours: 96, now });
-  assert.ok(response.gaps.some((gap) => gap.from === currentDay + 10 * HOUR_MS && gap.to === currentDay + 12 * HOUR_MS));
+  const writer = createHistoryWriter(binding);
+  await writer.restore();
+  assert.equal(writer.latest('server')?.metrics.cpu, 7);
+  assert.deepEqual(writer.openPoints('server', hour, hour + HOUR_MS).map((point) => point.cpu), [5, 7]);
+  assert.equal(writer.openPoints('server', hour - HOUR_MS, hour - 1).length, 0);
+});
+
+test('an idle fleet that wakes a fresh Hub for every report keeps each sample', async () => {
+  const { db, binding } = env();
+  const start = Date.UTC(2026, 11, 5);
+  let writer: HistoryWriter = createHistoryWriter(binding);
+  await writer.restore();
+  for (let minute = 0; minute < 26 * 60; minute += 5) {
+    // The Hub was evicted since the last report and starts from its own storage.
+    writer = createHistoryWriter(binding);
+    await writer.restore();
+    writer.append('server', [sample(start + minute * 60_000, minute)]);
+    if ((start + minute * 60_000) % HOUR_MS === 0) await writer.tick(start + minute * 60_000 + 1_000);
+  }
+  await writer.tick(start + 26 * HOUR_MS + 1_000);
+
+  // Every report is one stored sample, so a full day is 288 five-minute buckets of one sample.
+  assert.deepEqual(chunkCounts(db), { samples: 312, fiveMinute: { '12-05': 288 }, hourly: {} });
+});
+
+test('raw hours go to R2 while the rollups stay in D1, and an R2 rollup is brought back', async () => {
+  const bucket = new MemoryR2Bucket();
+  const { db, binding } = env(bucket);
+  const start = Date.UTC(2026, 0, 1);
+  const writer = createHistoryWriter(binding);
+  await writer.restore();
+  writer.append('server', [sample(start, 1), sample(start + 60_000, 2)]);
+  await writer.tick(start + 2 * HOUR_MS);
+
+  const raw = db.db.prepare('SELECT data, r2_key FROM sample_chunks').get() as { data: Uint8Array; r2_key: string };
+  assert.equal(raw.data.length, 0);
+  assert.deepEqual([...bucket.objects.keys()], [raw.r2_key]);
+
+  const day = utcDayStart(start);
+  const legacyKey = `history/v1/rollup/5m/server/${day}.bin`;
+  bucket.objects.set(legacyKey, encodeRollupChunk([{ ts: start, n: 1, cpu: 1 }]));
+  db.db.prepare("INSERT INTO rollup_chunks (server_id, resolution, chunk_ts, n, data, r2_key, bytes) VALUES (?, '5m', ?, 1, ?, ?, 573)")
+    .run('server', day, new Uint8Array(), legacyKey);
+  const restarted = createHistoryWriter(binding);
+  await restarted.restore();
+  restarted.append('server', [sample(start + 125 * 60_000, 3)]);
+  await restarted.tick(start + DAY_MS + HOUR_MS);
+
+  const five = db.db.prepare("SELECT n, length(data) AS bytes, r2_key FROM rollup_chunks WHERE resolution = '5m'").get() as { n: number; bytes: number; r2_key: string | null };
+  assert.deepEqual({ n: five.n, inD1: five.bytes > 0, r2: five.r2_key }, { n: 2, inD1: true, r2: null });
+  assert.equal(bucket.objects.has(legacyKey), false);
+
+  // The month closes a month later, into D1 as well.
+  await restarted.tick(Date.UTC(2026, 1, 2));
+  const hourly = db.db.prepare("SELECT length(data) AS bytes, r2_key FROM rollup_chunks WHERE resolution = '1h'").get() as { bytes: number; r2_key: string | null };
+  assert.deepEqual({ inD1: hourly.bytes > 0, r2: hourly.r2_key }, { inD1: true, r2: null });
+});
+
+test('a chunk whose R2 object is gone is left out of reads instead of failing them', async () => {
+  const bucket = new MemoryR2Bucket();
+  const { db, binding } = env(bucket);
+  const start = Date.UTC(2026, 0, 1, 10);
+  const writer = createHistoryWriter(binding);
+  await writer.restore();
+  writer.append('server', [sample(start, 1), sample(start + HOUR_MS + 60_000, 2)]);
+  await writer.tick(start + 2 * HOUR_MS);
+  assert.equal(bucket.objects.size, 2);
+  bucket.objects.delete(`history/v1/samples/server/${start}.bin`);
+
+  const history = await queryHistory(binding, { id: 'server', hours: 3, now: start + 2 * HOUR_MS });
+  assert.deepEqual(history.points.map((point) => point.cpu), [2]);
+  // The hour whose object is gone reads as a gap that ends where the kept hour's data begins.
+  assert.ok(history.gaps.some((gap) => gap.from < start && gap.to === start + HOUR_MS + 60_000));
+});
+
+test('a lost day is rebuilt even when the object of its earlier chunk is gone', async () => {
+  const bucket = new MemoryR2Bucket();
+  const { db, binding } = env(bucket);
+  const day = Date.UTC(2026, 11, 5);
+  const earlier = createHistoryWriter(binding);
+  await earlier.restore();
+  earlier.append('server', [sample(day, 20)]);
+  await earlier.tick(day + 4 * HOUR_MS);
+  const lostKey = `history/v1/rollup/5m/server/${day}.bin`;
+  db.db.prepare("INSERT INTO rollup_chunks (server_id, resolution, chunk_ts, n, data, r2_key, bytes) VALUES (?, '5m', ?, 1, ?, ?, 573)")
+    .run('server', day, new Uint8Array(), lostKey);
+
+  const later = createHistoryWriter({ ...binding, OPEN: new ObjectStorage() } as HistoryWriterEnv);
+  await later.restore();
+  const report = await later.tick(day + DAY_MS + 6 * HOUR_MS);
+  assert.equal(report.repairedDays, 1);
+  const five = db.db.prepare("SELECT n, r2_key FROM rollup_chunks WHERE resolution = '5m'").get() as { n: number; r2_key: string | null };
+  assert.deepEqual({ n: five.n, r2: five.r2_key }, { n: 1, r2: null });
 });

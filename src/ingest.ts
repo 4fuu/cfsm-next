@@ -1,5 +1,5 @@
 import { constantTimeEqual, md5Hex } from './crypto.ts';
-import { PROBE_KEYS } from './shared/types.ts';
+import { MAX_REPORT_SAMPLES, PROBE_KEYS } from './shared/types.ts';
 import type { DiskIo, GpuItem, LiveMetrics, ProbeKey, ProbeValue, Sample, ServerMeta } from './shared/types.ts';
 
 export type SettingsValues = Record<string, unknown>;
@@ -238,7 +238,7 @@ export function parseReport(input: unknown, expectedSecret: string): ParsedRepor
   }
   if (samples.length === 0 && !correctionAck) throw new IngestError(400, 'invalid_body', 'Missing metrics');
   samples.sort((left, right) => left.ts - right.ts);
-  if (samples.length > 300) samples.splice(0, samples.length - 300);
+  if (samples.length > MAX_REPORT_SAMPLES) samples.splice(0, samples.length - MAX_REPORT_SAMPLES);
 
   const metricsAgentVersion = isObject(input.metrics) ? input.metrics.agent_version : undefined;
   const sentAt = numberValue(input.sent_at, 0);

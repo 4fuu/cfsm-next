@@ -82,7 +82,8 @@ node scripts/bench/storage.mjs
 ```
 
 This uses an in-memory SQLite database and the real chunk codec to report retained bytes,
-rows written per day, checkpoint size, and rows read for long-range queries.
+rows written per day, the rows the Hub writes to its own storage, and rows read for
+long-range queries.
 
 ### Budget gate
 
@@ -163,7 +164,7 @@ pointer/keyboard interaction. The globe island starts independently after first 
 | Hibernatable agent socket | authenticated session resumes after a fresh Hub instance restores its attachment |
 | Presence | offline transitions are emitted once by a Durable Object alarm, without per-server timers |
 | Probe DNS | hostname answers cached for 5 minutes |
-| 1,800 samples at 2 s | 360 raw points retained; checkpoint 481,540 bytes |
+| 1,800 samples at 2 s | 360 raw points retained; every sample counted in the minutes |
 | Idle notification cron | 2 D1 queries, 0 Hub requests; cron runs every 5 min |
 | 1-year history query | 13 monthly rows and 8,760 hourly buckets |
 | Concurrent page render check | 20 parallel local requests completed without stream or cross-request errors |
@@ -172,6 +173,7 @@ pointer/keyboard interaction. The globe island starts independently after first 
 | Size eviction | oldest chunks removed first; deletion stops as soon as the cap is met |
 
 The raw tier decimates to one sample per 10 seconds while live state and rollup
-reducers still see every report. Checkpoints are written only for dirty servers.
+reducers still see every report. Accepted samples are written to the Hub's own storage
+before the report is acknowledged, so a Hub that restarts keeps all of them.
 Retention runs on the first maintenance tick after each UTC hour changes and applies
 the configured age and size limits. WebSocket batch frames are coalesced for 220 ms.

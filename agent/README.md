@@ -39,7 +39,7 @@ Public IPv4/IPv6 discovery uses only the configured worker origin at `/cdn-cgi/t
 
 `auto` connects to `/update` with WebSocket and falls back to POST. The first WebSocket frame carries `id` and `secret`; later frames omit them. Every transport sends `X-Agent-Version`, `X-Agent-Config-Schema`, and `X-Agent-Config-Md5`. A `200` form body is range-checked, its MD5 is verified against the body, and the accepted MD5 is persisted. `401`, `403`, and `404` pause both transports for 120 seconds.
 
-Samples are lightweight CPU/memory/network points. The in-memory ring keeps at most 300 samples and is cleared after each report attempt. While idle, the ring therefore covers a five-minute batch at the default two-second collect interval.
+Samples are CPU, memory, network and probe points: each one carries the latency and loss measured at its moment, so a report that backfills a quiet period keeps the latency history too. The in-memory ring keeps at most 3,600 samples and drops them only once the Worker has accepted a report, so a report that fails, or a pause after `401`/`403`/`404`, leaves its samples for the next accepted one. That covers ten hours of failed reporting at the ten-second collect interval the Hub asks for by default, two hours at two seconds and one hour at one second. If reporting keeps failing for longer, the ring evicts its oldest samples to keep the newest, and logs how many were dropped when a report is finally accepted. The Hub takes all 3,600 in one report, stores them before it acknowledges, and sends a browser only the newest samples of such a report.
 
 ## Install
 

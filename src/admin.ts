@@ -45,12 +45,11 @@ async function batchStatements(db: D1Database, statements: D1PreparedStatement[]
   }
 }
 
-/** Removes a server and everything it owns: the row, its history chunks and its checkpoint. */
+/** Removes a server and everything it owns: the row and its history chunks. */
 function historyDeleteStatements(db: D1Database, ids: readonly string[]): D1PreparedStatement[] {
   const statements: D1PreparedStatement[] = [];
   for (const id of ids) {
     statements.push(db.prepare('DELETE FROM servers WHERE id = ?').bind(id));
-    statements.push(db.prepare('DELETE FROM checkpoints WHERE server_id = ?').bind(id));
     statements.push(db.prepare('DELETE FROM sample_chunks WHERE server_id = ?').bind(id));
     statements.push(db.prepare('DELETE FROM rollup_chunks WHERE server_id = ?').bind(id));
   }

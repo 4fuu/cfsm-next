@@ -62,3 +62,43 @@ test("server-renders the detail facts, every range and gapped history charts", (
   const latencyPaths = [...latency.matchAll(/ d="([^"]+)"/g)].map((match) => match[1])
   expect(latencyPaths.some((path) => (path?.match(/M/g)?.length ?? 0) >= 2)).toBe(true)
 })
+
+test("opens on a day of stored history when the page carries no range of its own", () => {
+  setLang("en")
+  const now = Date.now()
+  const fixture = { ...FIXTURE_SERVERS[0]!, last_updated: now, last_seen_ts: now, is_online: true }
+  const node = { ...liveServerToNode(fixture), siteConfig: FIXTURE_SITE_CONFIG }
+  const html = render(h(NodeDetail, {
+    node,
+    allowLongHistory: false,
+    price: false,
+    rates: { cny: { USD: 7 }, date: "2026-12-06", live: false },
+    primary: "CNY" as const,
+    turnstileEnabled: false,
+    onUnauthorized: () => {},
+    onForbidden: () => {},
+  }))
+  const pressed = [...html.matchAll(/<button[^>]*aria-pressed="true"[^>]*>([^<]+)<\/button>/g)].map((match) => match[1])
+  expect(pressed).toEqual(["1d"])
+})
+
+test("labels the raw tier as averages once a range buckets it", () => {
+  setLang("en")
+  const now = Date.now()
+  const fixture = { ...FIXTURE_SERVERS[0]!, last_updated: now, last_seen_ts: now, is_online: true }
+  const node = { ...liveServerToNode(fixture), siteConfig: FIXTURE_SITE_CONFIG }
+  const props = {
+    node,
+    allowLongHistory: false,
+    price: false,
+    rates: { cny: { USD: 7 }, date: "2026-12-06", live: false },
+    primary: "CNY" as const,
+    turnstileEnabled: false,
+    onUnauthorized: () => {},
+    onForbidden: () => {},
+  }
+  const bucketed = { ...fixtureHistory(fixture.id, 24, 300_000), resolution: "raw" as const }
+  expect(render(h(NodeDetail, { ...props, initialHours: 24, initialHistory: bucketed }))).toContain("5-minute averages")
+  const raw = { ...fixtureHistory(fixture.id, 0.5, 10_000), resolution: "raw" as const }
+  expect(render(h(NodeDetail, { ...props, initialHours: 0.5, initialHistory: raw }))).toContain("Raw samples")
+})

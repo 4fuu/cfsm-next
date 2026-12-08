@@ -18,12 +18,19 @@ function yearsAgo(now: number, years: number): number {
   return date.getTime();
 }
 
+const LONGEST_MONTH_MS = 31 * DAY_MS;
+
+/**
+ * A chunk is dated by the start of its day or month, so the age limit is
+ * measured from the end of that period: a limit of 30 days keeps every day and
+ * month that ended within the last 30 days.
+ */
 export function retentionCutoffs(now: number, maxAgeDays = 30): { raw: number; fiveMinute: number; hourly: number } {
   const ageCutoff = now - maxAgeDays * DAY_MS;
   return {
     raw: Math.max(now - RETENTION.rawHours * 3_600_000, ageCutoff),
-    fiveMinute: Math.max(now - RETENTION.fiveMinuteDays * DAY_MS, ageCutoff),
-    hourly: Math.max(utcMonthStart(yearsAgo(now, RETENTION.hourlyYears)), ageCutoff),
+    fiveMinute: Math.max(now - RETENTION.fiveMinuteDays * DAY_MS, ageCutoff - DAY_MS),
+    hourly: Math.max(utcMonthStart(yearsAgo(now, RETENTION.hourlyYears)), ageCutoff - LONGEST_MONTH_MS),
   };
 }
 

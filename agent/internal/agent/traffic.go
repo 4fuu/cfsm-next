@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -47,6 +48,9 @@ func (s trafficStore) read() trafficState {
 }
 
 func (s trafficStore) write(state trafficState) error {
+	if s.path == "" {
+		return errors.New("traffic store path is not set")
+	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
 		return err
 	}
