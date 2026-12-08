@@ -75,6 +75,63 @@ describe('snapshot recovery', () => {
   })
 })
 
+describe('live pushes after a snapshot refresh', () => {
+  it('keeps applying WS pushes when refreshed servers carry the absolute origin', async () => {
+    class FakeWS {
+      static OPEN = 1
+      static CLOSED = 3
+      static instances: FakeWS[] = []
+      readyState = 0
+      onopen: (() => void) | null = null
+      onmessage: ((event: { data: string }) => void) | null = null
+      onclose: ((event: { code: number }) => void) | null = null
+      onerror: (() => void) | null = null
+      sent: string[] = []
+      constructor(public url: string) { FakeWS.instances.push(this) }
+      open() { this.readyState = FakeWS.OPEN; this.onopen?.() }
+      send(data: string) { this.sent.push(data) }
+      close() { this.readyState = FakeWS.CLOSED; this.onclose?.({ code: 1000 }) }
+      message(frame: unknown) { this.onmessage?.({ data: JSON.stringify(frame) }) }
+    }
+    vi.stubGlobal('WebSocket', FakeWS)
+    const now = Date.now()
+    const fresh = { ...FIXTURE_SERVERS[0]!, id: 'node', cpu: 10, last_updated: now, last_seen_ts: now, is_online: true }
+    vi.mocked(fetchAllServers).mockResolvedValue({
+      perBase: [],
+      servers: [{ ...liveServerToServer(fresh), _apiBase: window.location.origin }]
+    })
+    const props = {
+      ready: true,
+      sites: [],
+      primaryConfig: FIXTURE_SITE_CONFIG,
+      openNodeId: null,
+      wsPausedByTimeout: false,
+      onAuthError: vi.fn(),
+      onTurnstileError: vi.fn(),
+      onWsTimeout: vi.fn(),
+      initialNodes: [liveServerToNode(fresh)],
+      initialServers: [liveServerToServer(fresh)]
+    }
+    const state: { current?: ReturnType<typeof useCfsmNodes> } = {}
+    function Harness() {
+      state.current = useCfsmNodes(props)
+      return null
+    }
+    const host = document.createElement('div')
+    container = host
+    document.body.append(host)
+    await act(async () => render(h(Harness, {}), host))
+    const socket = FakeWS.instances[0]!
+    socket.open()
+    await act(async () => { await state.current!.reloadNow() })
+    const live = FakeWS.instances[FakeWS.instances.length - 1]!
+    live.open()
+    live.message({ type: 'batchUpdate', ts: now + 1000, updates: [{ serverId: 'node', samples: [{ ts: now + 1000, data: { cpu: 77, last_seen_ts: now + 1000 } }] }] })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 1100)) })
+    expect(state.current?.nodes?.[0]?.metrics?.cpu).toBe(77)
+  })
+})
+
 const speedNode = (id: string, rx: number, tx: number): Node => ({
   id,
   online: true,

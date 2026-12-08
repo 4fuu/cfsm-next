@@ -98,6 +98,17 @@ describe('browser WebSocket recovery', () => {
     expect(socket.sent.map((frame) => JSON.parse(frame))).toContainEqual({ type: 'activity', active: true })
   })
 
+  it('applies a buffered push on the next animation frame, not on a poll interval', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'Date'] })
+    const { socket, callbacks } = startManager()
+    socket.open()
+    const now = Date.now()
+    socket.message({ type: 'batchUpdate', ts: now, updates: [{ serverId: 'node', samples: [{ ts: now, data: { cpu: 42 } }] }] })
+    vi.advanceTimersByTime(20)
+    expect(callbacks.onBatchFlush).toHaveBeenCalledTimes(1)
+    expect(callbacks.onBatchFlush.mock.calls[0]![1].get('node')).toMatchObject({ cpu: 42 })
+  })
+
   it('does not let stale snapshots, samples or presence overwrite newer agent state', () => {
     const now = Date.now()
     const { socket, callbacks } = startManager()

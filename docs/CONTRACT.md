@@ -179,6 +179,15 @@ with no data break the curve instead of bridging it: the socket's down/up transi
 record an outage span, a frozen page records one on resume, and the seeded `gaps` join
 them.
 
+Live pushes are applied as they arrive, coalesced per animation frame with a timer
+backstop, so a backgrounded or frozen tab cannot leave buffered samples unapplied when
+it returns. A server's base is compared under one key: SSR same-origin servers carry no
+base, HTTP servers carry the absolute origin, and both name the same pipe. A data-age
+watchdog runs on each heartbeat: while the page is visible, if frames are fresh but
+nothing has reached the UI for six seconds, it re-asserts the subscription and snapshot
+once, then rebuilds the socket manager. A silent pipe stays the stale-frame reconnect
+path's job, not the watchdog's.
+
 ### Browser → Worker HTTP
 
 | Route | Method | Returns |

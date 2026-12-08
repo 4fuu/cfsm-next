@@ -196,6 +196,8 @@ export interface WsManagerCallbacks {
   onTimeoutReached: () => void
   onVisibilityRestored: () => Promise<void> | void
   onStatusChange?: (connected: boolean) => void
+  /** Every heartbeat, with the age of the newest frame, for the data-age watchdog. */
+  onHealthTick?: (info: { lastFrameAt: number }) => void
 }
 
 const INITIAL_BACKOFF_MS = 1000
@@ -212,7 +214,9 @@ export class CfsmWsManager {
   private attempts = new Map<string, number>()
   private sampleBuffer = new Map<string, Map<string, Partial<Server>>>()
   private lastSeen = new Map<string, number>()
+  private flushFrame: number | null = null
   private flushTimer: number | null = null
+  private flushPending = false
   private heartbeatTimer: number | null = null
   private recoveryTimer: number | null = null
   private lastRecoveryAt = 0
@@ -242,7 +246,6 @@ export class CfsmWsManager {
     this.suspended = false
 
     this.bindVisibilityListener()
-    this.startFlushLoop()
     this.startHeartbeat()
     this.armSessionTimeout()
 
@@ -267,7 +270,7 @@ export class CfsmWsManager {
     this.stopped = true
     this.unbindVisibilityListener()
     this.closeAllSockets()
-    this.clearFlushLoop()
+    this.clearFlush()
     this.clearHeartbeat()
     this.clearSessionTimeout()
     this.clearRecoveryTimer()
@@ -296,25 +299,49 @@ export class CfsmWsManager {
     this.callbacks.onStatusChange?.(false)
   }
 
-  private startFlushLoop() {
-    this.clearFlushLoop()
-    if (typeof window === 'undefined') return
-    this.flushTimer = window.setInterval(() => {
-      if (this.sampleBuffer.size === 0) return
-      for (const [baseUrl, serverMap] of this.sampleBuffer.entries()) {
-        if (serverMap.size === 0) continue
-        const snapshot = new Map(serverMap)
-        serverMap.clear()
-        this.callbacks.onBatchFlush(baseUrl, snapshot)
-      }
-    }, RENDER_THROTTLE_MS)
+  /** Pushes are applied as they arrive, coalesced per animation frame: a background
+   *  tab pauses frames and resumes them on return, so no interval can be throttled
+   *  or frozen into leaving the buffer unapplied. */
+  private scheduleFlush() {
+    if (this.flushPending || this.stopped) return
+    this.flushPending = true
+    const run = () => {
+      this.flushPending = false
+      if (this.flushFrame !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.flushFrame)
+      if (this.flushTimer !== null) clearTimeout(this.flushTimer)
+      this.flushFrame = null
+      this.flushTimer = null
+      this.flush()
+    }
+    if (typeof requestAnimationFrame === 'function') this.flushFrame = requestAnimationFrame(run)
+    // Backstop for environments without frames (and for fake clocks in tests);
+    // in a browser the frame above wins and cancels this.
+    this.flushTimer = window.setTimeout(run, RENDER_THROTTLE_MS)
   }
 
-  private clearFlushLoop() {
-    if (this.flushTimer !== null) {
-      clearInterval(this.flushTimer)
-      this.flushTimer = null
+  private flush() {
+    for (const [baseUrl, serverMap] of this.sampleBuffer.entries()) {
+      if (serverMap.size === 0) continue
+      const snapshot = new Map(serverMap)
+      serverMap.clear()
+      this.callbacks.onBatchFlush(baseUrl, snapshot)
     }
+  }
+
+  private clearFlush() {
+    if (this.flushFrame !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.flushFrame)
+    if (this.flushTimer !== null) clearTimeout(this.flushTimer)
+    this.flushFrame = null
+    this.flushTimer = null
+    this.flushPending = false
+  }
+
+  /** Re-assert the subscription and connections without rebuilding the manager. */
+  refresh() {
+    if (this.stopped || this.suspended) return
+    this.ensureConnections()
+    this.resubscribe()
+    this.scheduleFlush()
   }
 
   private sendActivity(active: boolean) {
@@ -401,6 +428,7 @@ export class CfsmWsManager {
       for (const ws of this.sockets.values()) {
         try { ws.send(JSON.stringify({ type: 'ping', ts: Date.now() })) } catch { /* socket closed */ }
       }
+      this.callbacks.onHealthTick?.({ lastFrameAt: this.lastFrameAt })
     }, HEARTBEAT_MS)
   }
 
@@ -545,6 +573,7 @@ export class CfsmWsManager {
             mapped._uid = target.multi ? `${target.baseUrl}::${live.id}` : live.id
             buf.set(live.id, mapped)
           }
+          this.scheduleFlush()
           return
         }
         if (msg.type === 'batchUpdate' && Array.isArray(msg.updates)) {
@@ -584,6 +613,7 @@ export class CfsmWsManager {
             if (prev) buf.set(update.id, { ...prev, is_online: update.online, last_seen_ts: update.lastSeenTs })
           }
         }
+        this.scheduleFlush()
       } catch {
         // ignore malformed frames
       }

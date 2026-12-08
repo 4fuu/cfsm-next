@@ -11,10 +11,15 @@ import type {
 import type { SiteConfigEntry } from './cfsmApi'
 import { fetchAllServers, fetchServerDetail, fetchSpeedWindow } from './cfsmApi'
 import { CfsmWsManager, mergeServerMetrics, preserveLiveLatencyWindow } from './cfsmWs'
+import { isSameOrigin } from './cfsmConfig'
 import { serverToNode } from './cfsmAdapter'
 import { tk } from './i18n'
 import type { RouteEntry } from './routeType'
 import type { UnlockInfo } from './unlock'
+
+/** SSR servers carry no base (same origin), HTTP servers carry the absolute origin;
+ *  both name the same pipe, so compare them under one key. */
+const baseKey = (base: string | undefined) => (isSameOrigin(base || '') ? '' : base || '')
 
 export type Metrics = {
   uptime: number
@@ -326,6 +331,8 @@ export function useCfsmNodes({
   const configByBaseRef = useRef<Map<string, SiteConfig | null>>(new Map())
   const gapFrom = useRef<number | null>(null)
   const backfilled = useRef(false)
+  const lastAppliedAt = useRef(Date.now())
+  const strikes = useRef(0)
 
   useEffect(() => {
     const m = new Map<string, SiteConfig | null>()
@@ -335,6 +342,7 @@ export function useCfsmNodes({
 
   const commitServers = useCallback((rawList: Server[]) => {
     serversRef.current = rawList
+    lastAppliedAt.current = Date.now()
     const mapped = rawList.map((s) => {
       const cfg = configByBaseRef.current.get(s._apiBase || '') ?? primaryConfig
       return serverToNode(s, cfg, cfg?.site_title)
@@ -371,9 +379,9 @@ export function useCfsmNodes({
       return null
     }
     setError(null)
-    const prevByKey = new Map(serversRef.current.map((s) => [`${s._apiBase || ''}\0${s.id}`, s]))
+    const prevByKey = new Map(serversRef.current.map((s) => [`${baseKey(s._apiBase)}\0${s.id}`, s]))
     const nextServers = servers.map((s) => {
-      const previous = prevByKey.get(`${s._apiBase || ''}\0${s.id}`)
+      const previous = prevByKey.get(`${baseKey(s._apiBase)}\0${s.id}`)
       if (previous) {
         const previousSeen = Number(previous.last_seen_ts || 0)
         const freshSeen = Number(s.last_seen_ts || 0)
@@ -392,7 +400,7 @@ export function useCfsmNodes({
     const list = serversRef.current
     if (list.length === 0) return
     backfilled.current = true
-    const bases = new Set(list.map(server => server._apiBase || ''))
+    const bases = new Set(list.map(server => baseKey(server._apiBase)))
     void (async () => {
       const seeds: SpeedSeed[] = []
       const gaps: { from: number; to: number }[] = []
@@ -413,8 +421,16 @@ export function useCfsmNodes({
 
   // The manager is built once and keeps its callbacks, so they read the latest
   // versions from here rather than the ones in scope when it was built.
-  const latest = useRef({ commitServers, loadSnapshot, onWsTimeout })
-  latest.current = { commitServers, loadSnapshot, onWsTimeout }
+  const latest = useRef<{
+    commitServers: typeof commitServers
+    loadSnapshot: typeof loadSnapshot
+    onWsTimeout: () => void
+    startWsForServers?: (list: Server[], singleNodeId: string | null) => void
+    openNodeId?: string | null
+  }>({ commitServers, loadSnapshot, onWsTimeout })
+  latest.current.commitServers = commitServers
+  latest.current.loadSnapshot = loadSnapshot
+  latest.current.onWsTimeout = onWsTimeout
 
   const startWsForServers = useCallback((list: Server[], singleNodeId: string | null) => {
     if (!ready || wsPausedByTimeout) return
@@ -422,11 +438,11 @@ export function useCfsmNodes({
       wsManagerRef.current = new CfsmWsManager({
         onBatchFlush: (baseUrl, latestByServerId) => {
           // Pushes are live (the hub sends no backlog over the socket), so a flush
-          // marks its servers as heard from now, within the 1 s throttle.
+          // marks its servers as heard from now, coalesced per animation frame.
           const receivedAt = Date.now()
           let changed = false
           const updated = serversRef.current.map((s) => {
-            if ((s._apiBase || '') !== baseUrl) return s
+            if (baseKey(s._apiBase) !== baseKey(baseUrl)) return s
             const patch = latestByServerId.get(s.id)
             if (!patch) return s
             changed = true
@@ -448,19 +464,41 @@ export function useCfsmNodes({
             gapFrom.current = null
           }
           setWsConnected(conn)
+        },
+        // Frames arrive but nothing reaches the UI: escalate once by re-asserting
+        // the subscription and snapshot, then rebuild the pipe. A silent pipe is
+        // the stale-frame path's job, not this watchdog's.
+        onHealthTick: ({ lastFrameAt }) => {
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+          const now = Date.now()
+          if (now - lastAppliedAt.current <= 6_000) {
+            strikes.current = 0
+            return
+          }
+          if (now - lastFrameAt > 10_000) return
+          strikes.current += 1
+          if (strikes.current === 1) {
+            wsManagerRef.current?.refresh()
+            void latest.current.loadSnapshot()
+          } else {
+            strikes.current = 0
+            wsManagerRef.current?.stop()
+            wsManagerRef.current = null
+            latest.current.startWsForServers?.(serversRef.current, latest.current.openNodeId ?? null)
+          }
         }
       })
     }
 
     const timeoutMinutes = Number(primaryConfig?.frontend_ws_timeout_minutes ?? 0)
-    const multi = new Set(list.map((server) => server._apiBase || '')).size > 1
+    const multi = new Set(list.map((server) => baseKey(server._apiBase))).size > 1
     if (singleNodeId) {
       const targetServer = list.find((s) => (s._uid || s.id) === singleNodeId || s.id === singleNodeId)
       if (targetServer) {
         wsManagerRef.current.start(
           [
             {
-              baseUrl: targetServer._apiBase || '',
+              baseUrl: baseKey(targetServer._apiBase),
               scope: 'single',
               ids: [targetServer.id],
               serverId: targetServer.id,
@@ -475,7 +513,7 @@ export function useCfsmNodes({
 
     const grouped = new Map<string, string[]>()
     for (const s of list) {
-      const base = s._apiBase || ''
+      const base = baseKey(s._apiBase)
       const arr = grouped.get(base) || []
       arr.push(s.id)
       grouped.set(base, arr)
@@ -490,6 +528,8 @@ export function useCfsmNodes({
       wsManagerRef.current.start(targets, timeoutMinutes)
     }
   }, [ready, wsPausedByTimeout, primaryConfig])
+  latest.current.startWsForServers = startWsForServers
+  latest.current.openNodeId = openNodeId
 
   // A route change only moves the WS subscription between the homepage (`all`)
   // and one node: the servers held stay, and the detail page fetches its own
