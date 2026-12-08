@@ -7,7 +7,7 @@ import (
 	"github.com/4fuu/cfsm-next/agent/internal/cli"
 )
 
-var version = "1.4.0"
+var version = "1.4.1"
 
 func main() {
 	if err := cli.Execute(os.Args[1:], version); err != nil {
