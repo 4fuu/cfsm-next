@@ -63,7 +63,7 @@ export function SceneStage({ hostRef, scene, feed, fish, paused = false }: {
     fadeEnter.current = false
     const frame = requestAnimationFrame(() => {
       const canvas = hostRef.current?.querySelector<HTMLCanvasElement>("canvas.pond, canvas.realm")
-      canvas?.animate([{ opacity: SCENE_ENTER_FROM }, { opacity: 1 }], { duration: SCENE_ENTER_MS, easing: SCENE_ENTER_EASE })
+      canvas?.animate([{ opacity: SCENE_ENTER_FROM }, { opacity: 1 }], { duration: SCENE_ENTER_MS, easing: SCENE_ENTER_EASE, fill: "backwards" })
     })
     return () => cancelAnimationFrame(frame)
   }, [hostRef, mounted, rendered])

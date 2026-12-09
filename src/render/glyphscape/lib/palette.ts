@@ -32,13 +32,13 @@ export const FADE = 560
 /**
  * How long a lazily loaded scene takes to appear. The first pond or realm the
  * page paints is new to the eye, not a change between two known states, so it
- * eases in slowly from a low opacity: the pixel scene surfaces out of the paper
- * instead of flashing. The cross-fade between scenes keeps FADE.
+ * surfaces from fully transparent on the page swap's own ease: a clean fade in
+ * rather than a faint ghost that lingers. The cross-fade between scenes keeps FADE.
  */
-export const SCENE_ENTER_MS = 1600
-/** The starting opacity of that entrance, and its ease: quick to register, long to settle. */
-export const SCENE_ENTER_FROM = 0.12
-export const SCENE_ENTER_EASE = "cubic-bezier(0.16, 0.4, 0.3, 1)"
+export const SCENE_ENTER_MS = 600
+/** The starting opacity of that entrance, and its ease: the curve and page swap's settle. */
+export const SCENE_ENTER_FROM = 0
+export const SCENE_ENTER_EASE = "cubic-bezier(0.16, 1, 0.3, 1)"
 
 type Point = { x: number; y: number }
 
