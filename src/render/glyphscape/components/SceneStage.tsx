@@ -58,32 +58,14 @@ export function SceneStage({ hostRef, scene, feed, fish, paused = false }: {
     setRendered(scene)
   }, [hostRef, rendered, scene])
 
+  // The first scene surfaces as one long fade of the whole canvas, background
+  // and creatures together, so nothing flashes in ahead of the rest.
   useEffect(() => {
     if (!mounted || !fadeEnter.current || rendered === "off" || reducedMotion().matches) return
     fadeEnter.current = false
     const frame = requestAnimationFrame(() => {
-      const host = hostRef.current
-      const canvas = host?.querySelector<HTMLCanvasElement>("canvas.pond, canvas.realm")
-      if (!host || !canvas) return
-      // Clip the head while the scene glides in from beyond its right edge, so
-      // the off-screen canvas spills over neither the margin nor the list.
-      host.classList.add("scene-entering")
-      const anim = canvas.animate(
-        [
-          { opacity: SCENE_ENTER_FROM, transform: "translateX(100%)", offset: 0 },
-          { opacity: 1, offset: 0.45 },
-          { opacity: 1, transform: "translateX(0)", offset: 1 },
-        ],
-        { duration: SCENE_ENTER_MS, easing: SCENE_ENTER_EASE, fill: "backwards" },
-      )
-      let cleaned = false
-      const cleanup = () => {
-        if (cleaned) return
-        cleaned = true
-        host.classList.remove("scene-entering")
-      }
-      anim.finished.then(cleanup, cleanup)
-      setTimeout(cleanup, SCENE_ENTER_MS + 100)
+      const canvas = hostRef.current?.querySelector<HTMLCanvasElement>("canvas.pond, canvas.realm")
+      canvas?.animate([{ opacity: SCENE_ENTER_FROM }, { opacity: 1 }], { duration: SCENE_ENTER_MS, easing: SCENE_ENTER_EASE, fill: "backwards" })
     })
     return () => cancelAnimationFrame(frame)
   }, [hostRef, mounted, rendered])

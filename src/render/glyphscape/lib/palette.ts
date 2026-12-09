@@ -30,15 +30,15 @@ const motionReduced = () => (reduced ??= matchMedia("(prefers-reduced-motion: re
 export const FADE = 560
 
 /**
- * How long a lazily loaded scene takes to swim into view. The first pond or
- * realm starts off to the right of the head and glides left into place, its
- * opacity up early so it surfaces and then settles rather than wiping across.
+ * How long a lazily loaded scene takes to surface. The whole canvas fades up
+ * from nothing over a long, gentle ease -- the realm's sky and graveyard and
+ * the pond's koi alike -- so no part of the scene flashes in before the rest.
  * The cross-fade between scenes keeps FADE.
  */
-export const SCENE_ENTER_MS = 1100
-/** The starting opacity of that entrance, and its ease: a gentle glide to rest. */
+export const SCENE_ENTER_MS = 3000
+/** The starting opacity of that entrance, and its ease: a slow, even surfacing. */
 export const SCENE_ENTER_FROM = 0
-export const SCENE_ENTER_EASE = "cubic-bezier(0.22, 1, 0.36, 1)"
+export const SCENE_ENTER_EASE = "cubic-bezier(0.37, 0, 0.63, 1)"
 
 type Point = { x: number; y: number }
 
