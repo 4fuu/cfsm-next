@@ -419,6 +419,21 @@
   animation: route-in 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+/* The ten-minute throughput curve (Hero.tsx, Wake): eases in when the
+   stored window first arrives, and its ends fade so the sliding window
+   does not cut the line off hard at the panel's edges. */
+.wake-chart {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 4%, #000 96%, transparent);
+  mask-image: linear-gradient(to right, transparent, #000 4%, #000 96%, transparent);
+  animation: wake-in 300ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes wake-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
 /* The palette change (lib/palette.ts): the old page's snapshot fades
    out over the new one in the blend's own time and ease. */
 :root.palette-swap::view-transition-old(root),
@@ -501,7 +516,8 @@
   .settings-panel,
   .settings-panel[data-closing],
   .settings-item,
-  .settings-notice {
+  .settings-notice,
+  .wake-chart {
     animation: none;
   }
   .settings-thumb,

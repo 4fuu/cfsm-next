@@ -105,7 +105,7 @@ function Wake({ ids }: { ids: string[] }) {
     ))
   return (
     <div className="mt-4">
-      <div className="relative">
+      <div className="wake-chart relative">
         <svg viewBox="0 0 100 40" preserveAspectRatio="none" className="h-10 w-full sm:h-14" aria-hidden>
           <defs>
             <linearGradient id="wake-rx" x1="0" y1="0" x2="0" y2="1">
