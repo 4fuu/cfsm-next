@@ -264,6 +264,12 @@
   .settings-panel button { min-height: 44px; }
 }
 
+/* While a scene glides in from beyond the head's right edge (SceneStage.tsx),
+   clip it to the head so the off-screen canvas spills over nothing else. */
+.scene-band.scene-entering {
+  overflow: hidden;
+}
+
 /* The pond: the water at the head of the page, behind the header and the
    overview and nowhere else. Its lower edge fades into the page, so the fish
    swim off into the paper rather than against a line. */
