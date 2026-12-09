@@ -53,13 +53,14 @@ export function SceneStage({ hostRef, scene, feed, fish, paused = false }: {
         setTimeout(cleanup, FADE + 100)
       }
     }
-    fadeEnter.current = rendered === "off" && scene !== "off"
+    fadeEnter.current = scene !== "off"
     // oxlint-disable-next-line react/set-state-in-effect
     setRendered(scene)
   }, [hostRef, rendered, scene])
 
-  // The first scene surfaces as one long fade of the whole canvas, background
-  // and creatures together, so nothing flashes in ahead of the rest.
+  // Any entry to a scene -- first load or a switch from another scene -- surfaces
+  // as one long fade of the whole canvas, background and creatures together, so
+  // nothing flashes in ahead of the rest while the outgoing still fades out.
   useEffect(() => {
     if (!mounted || !fadeEnter.current || rendered === "off" || reducedMotion().matches) return
     fadeEnter.current = false
