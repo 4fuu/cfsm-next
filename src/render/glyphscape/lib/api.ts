@@ -126,6 +126,9 @@ function trimSpeeds(now: number) {
 
 export function recordSpeedGap(from: number, to: number) {
   if (!(to > from)) return
+  // A subscription restart or a brief blip is not a hole worth breaking the
+  // line for; the card charts bridge the same span (SPEED_GAP).
+  if (to - from < SPEED_GAP) return
   speedGaps.push({ from, to })
   normalizeGaps()
 }

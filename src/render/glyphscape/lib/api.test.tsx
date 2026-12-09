@@ -259,32 +259,40 @@ describe('speed gaps', () => {
     expect(speedSegments(history).map(run => run.length)).toEqual([2, 2])
   })
 
+  it('does not break the line for a handshake-length disconnect', () => {
+    const now = Date.now()
+    recordSpeedGap(now - 2_000, now - 500)
+    expect(speedGaps).toHaveLength(0)
+    const history = [now - 60_000, now - 2_000, now].map(at => ({ at, rx: 1, tx: 1 }))
+    expect(speedSegments(history)).toHaveLength(1)
+  })
+
   it('keeps a stored hole seeded after a live outage was recorded', () => {
     const now = Date.now()
-    recordSpeedGap(now - 5_000, now - 1_000)
+    recordSpeedGap(now - 40_000, now - 1_000)
     seedSpeedHistory([], [{ from: now - 300_000, to: now - 120_000 }], now)
     expect(speedGaps).toEqual([
       { from: now - 300_000, to: now - 120_000 },
-      { from: now - 5_000, to: now - 1_000 },
+      { from: now - 40_000, to: now - 1_000 },
     ])
     const history = [now - 360_000, now - 300_000, now - 120_000, now - 60_000, now].map(at => ({ at, rx: 1, tx: 1 }))
     expect(speedSegments(history).map(run => run.length)).toEqual([2, 2, 1])
   })
 
-  it('clears a handshake gap the stored seeds cover, but keeps holes and later outages', () => {
+  it('clears a startup outage the stored seeds cover, but keeps holes and later outages', () => {
     const minute = Math.floor(Date.now() / SPEED_BUCKET) * SPEED_BUCKET
-    const now = minute + 30_000
+    const now = minute + 50_000
     sample([speedNode('a', 4, 4)], minute + 10_000)
-    recordSpeedGap(minute - 90_000, minute - 88_000)
+    recordSpeedGap(minute - 90_000, minute - 50_000)
     // Covered by a seed point the live feed superseded: still proof of data.
-    recordSpeedGap(minute + 11_000, minute + 12_000)
+    recordSpeedGap(minute + 11_000, minute + 45_000)
     seedSpeedHistory([
       { id: 'a', points: [minute - 300_000, minute - 120_000, minute - 60_000, minute + 20_000].map(ts => ({ ts, rx: 1, tx: 1 })) },
     ], [{ from: minute - 240_000, to: minute - 180_000 }], now)
-    recordSpeedGap(minute + 25_000, minute + 28_000)
+    recordSpeedGap(minute + 55_000, minute + 90_000)
     expect(speedGaps).toEqual([
       { from: minute - 240_000, to: minute - 180_000 },
-      { from: minute + 25_000, to: minute + 28_000 },
+      { from: minute + 55_000, to: minute + 90_000 },
     ])
   })
 })
