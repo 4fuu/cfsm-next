@@ -20,8 +20,8 @@ export type Scale = "linear" | "log" | "sqrt"
 export type Series =
   /** A line through `key`'s numbers. A missing value breaks it, unless `connect`. */
   | { kind: "line"; key: string; stroke: string; dash?: string; width?: number; opacity?: number; connect?: boolean; solo?: boolean; active?: boolean }
-  /** A line filled down to the axis floor. */
-  | { kind: "area"; key: string; stroke: string; fillOpacity: number; width?: number; solo?: boolean; active?: boolean }
+  /** A line filled down to the axis floor. A missing value breaks it, unless `connect`. */
+  | { kind: "area"; key: string; stroke: string; fillOpacity: number; width?: number; connect?: boolean; solo?: boolean; active?: boolean }
   /** The range `key`'s `[low, high]` pairs span, filled, its upper edge drawn faintly. */
   | { kind: "band"; key: string; fill: string; fillOpacity: number; stroke?: string; strokeOpacity?: number; connect?: boolean }
 
@@ -138,8 +138,8 @@ function paths(rows: Row[], series: Series[], g: Geometry) {
       }
       if (typeof v === "number") {
         run.push([x, g.y(v)])
-        if (s.solo && (r.solo as Record<string, true> | undefined)?.[s.key]) dots.push([x, g.y(v)])
-      } else if (!(s.kind === "line" && s.connect)) flush()
+        if (s.solo && !s.connect && (r.solo as Record<string, true> | undefined)?.[s.key]) dots.push([x, g.y(v)])
+      } else if (!s.connect) flush()
     }
     flush()
     return { line: segs.join(""), fill: lower.join(""), dots }

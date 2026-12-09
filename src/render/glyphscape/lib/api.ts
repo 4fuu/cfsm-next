@@ -150,11 +150,21 @@ export interface SpeedSeed {
 
 /** Seeds the live window from stored samples once per page load; live samples keep appending after it. */
 export function seedSpeedHistory(seeds: readonly SpeedSeed[], gaps: ReadonlyArray<{ from: number; to: number }> = [], now = Date.now()) {
+  // The first live sample per minute: stored points from before it fill the
+  // seam between history and live feed, points from it on stay as live drew them.
+  const liveStart = new Map<number, number>()
+  for (const entry of speedHistory) {
+    const key = Math.floor(entry.at / SPEED_BUCKET)
+    liveStart.set(key, Math.min(liveStart.get(key) ?? Infinity, entry.at))
+  }
   const buckets = new Map<number, { at: number; speeds: Speeds }>()
+  let first = Infinity
   for (const seed of seeds) {
     for (const point of seed.points) {
       if (!Number.isFinite(point.ts) || point.ts <= 0) continue
+      first = Math.min(first, point.ts)
       const key = Math.floor(point.ts / SPEED_BUCKET)
+      if (point.ts >= (liveStart.get(key) ?? Infinity)) continue
       let bucket = buckets.get(key)
       if (!bucket) {
         bucket = { at: point.ts, speeds: new Map() }
@@ -164,12 +174,19 @@ export function seedSpeedHistory(seeds: readonly SpeedSeed[], gaps: ReadonlyArra
       bucket.speeds.set(seed.id, { rx: point.rx, tx: point.tx })
     }
   }
-  for (const [key, bucket] of [...buckets.entries()].sort((left, right) => left[0] - right[0])) {
-    // A bucket the live feed already covers stays as the live feed drew it.
-    if (speedHistory.some(entry => Math.floor(entry.at / SPEED_BUCKET) === key)) continue
+  for (const [, bucket] of [...buckets.entries()].sort((left, right) => left[0] - right[0])) {
     speedHistory.push({ at: bucket.at, speeds: bucket.speeds })
   }
   speedHistory.sort((left, right) => left.at - right.at)
+  // The hub answered for the whole window up to `now` and reports its real
+  // holes in `gaps`, so a gap guessed while the socket was coming up must not
+  // break a line the stored history covers: the handshake is not an outage.
+  if (Number.isFinite(first)) {
+    for (let i = speedGaps.length - 1; i >= 0; i--) {
+      const gap = speedGaps[i]!
+      if (gap.from >= first && gap.to <= now) speedGaps.splice(i, 1)
+    }
+  }
   for (const gap of gaps) speedGaps.push({ from: gap.from, to: gap.to })
   normalizeGaps()
   trimSpeeds(now)
@@ -332,6 +349,7 @@ export function useCfsmNodes({
   const wsManagerRef = useRef<CfsmWsManager | null>(null)
   const configByBaseRef = useRef<Map<string, SiteConfig | null>>(new Map())
   const gapFrom = useRef<number | null>(null)
+  const wsEverConnected = useRef(false)
   const backfilled = useRef(false)
   const lastAppliedAt = useRef(Date.now())
   const strikes = useRef(0)
@@ -460,10 +478,15 @@ export function useCfsmNodes({
         },
         onStatusChange: (conn) => {
           if (!conn) {
-            gapFrom.current ??= Date.now()
-          } else if (gapFrom.current !== null) {
-            recordSpeedGap(gapFrom.current, Date.now())
-            gapFrom.current = null
+            // The first handshake is not an outage: nothing was flowing yet,
+            // and the stored seed covers the time it took.
+            if (wsEverConnected.current) gapFrom.current ??= Date.now()
+          } else {
+            wsEverConnected.current = true
+            if (gapFrom.current !== null) {
+              recordSpeedGap(gapFrom.current, Date.now())
+              gapFrom.current = null
+            }
           }
           setWsConnected(conn)
         },

@@ -223,6 +223,31 @@ test('raw history keeps a ten-second cadence while the Hub holds every sample fo
   assert.deepEqual(writer.openMinutes('server', start, start + 2 * 60_000).map((bucket) => [bucket.n, bucket.cpu]), [[11, 5], [1, 11]]);
 });
 
+test('fields only a full report carries ride the next retained raw sample', async () => {
+  const { binding } = env();
+  const start = Date.UTC(2026, 0, 1, 12);
+  const writer = createHistoryWriter(binding);
+  await writer.restore();
+  // Fast frames every two seconds; the full report lands between boundaries,
+  // so the thinning drops it as a sample of its own.
+  for (let index = 0; index < 16; index++) {
+    writer.append('server', [sample(start + index * 2_000, index)]);
+    if (index === 2) {
+      writer.append('server', [{ ts: start + 5_678, metrics: { cpu: 99, disk_used: 9_000, tcp_conn: 20, udp_conn: 5, processes: 120 } }]);
+    }
+  }
+  const open = writer.openPoints('server', start, start + 40_000);
+  assert.deepEqual(open.map((point) => point.ts - start), [0, 10_000, 20_000, 30_000]);
+  assert.equal(open[0]!.disk_used, undefined);
+  assert.equal(open[1]!.disk_used, 9_000);
+  assert.equal(open[1]!.tcp_conn, 20);
+  assert.equal(open[1]!.processes, 120);
+  // The retained sample's own readings win over the carried ones.
+  assert.equal(open[1]!.cpu, 5);
+  // The carry is consumed once, not repeated onto every later sample.
+  assert.equal(open[2]!.disk_used, undefined);
+});
+
 test('a day closes into five-minute buckets that a restarted Hub still sums up into an hourly month', async () => {
   const { db, binding } = env();
   const start = Date.UTC(2026, 0, 1);

@@ -360,7 +360,9 @@ const DiskPanel = memo(function DiskPanel({ d }: { d: Draw }) {
     return valueAxis(disk, unitTick(disk.domain[1]), d.narrow)
   }, [d.diskTotal, d.narrow])
   const series = useMemo((): Series[] => [
-    { kind: "area", key: "disk_used", stroke: "var(--chart-4)", fillOpacity: 0.15, solo: d.solo.has("disk_used") },
+    // Disk figures ride the full report, so buckets between two reports have
+    // none; the line bridges them and breaks only at a recorded outage.
+    { kind: "area", key: "disk_used", stroke: "var(--chart-4)", fillOpacity: 0.15, connect: true, solo: d.solo.has("disk_used") },
   ], [d.solo])
   return (
     <Panel title={`${t("硬盘")} · ${bytes(d.diskTotal)}`} readout={readout}>
@@ -379,9 +381,9 @@ const CountsPanel = memo(function CountsPanel({ d }: { d: Draw }) {
   const procs = dense ? undefined : "2 3"
   const value = useMemo(() => valueAxis(d.axes.counts, countTick, d.narrow), [d.axes.counts, d.narrow])
   const series = useMemo((): Series[] => [
-    { kind: "line", key: "tcp", stroke: "var(--chart-1)", solo: d.solo.has("tcp") },
-    { kind: "line", key: "udp", stroke: "var(--chart-3)", dash: udp, solo: d.solo.has("udp") },
-    { kind: "line", key: "procs", stroke: "var(--ink)", dash: procs, solo: d.solo.has("procs") },
+    { kind: "line", key: "tcp", stroke: "var(--chart-1)", connect: true, solo: d.solo.has("tcp") },
+    { kind: "line", key: "udp", stroke: "var(--chart-3)", dash: udp, connect: true, solo: d.solo.has("udp") },
+    { kind: "line", key: "procs", stroke: "var(--ink)", dash: procs, connect: true, solo: d.solo.has("procs") },
   ], [d.solo, udp, procs])
   return (
     <Panel

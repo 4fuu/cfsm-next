@@ -157,17 +157,18 @@ describe('speed window seeding', () => {
     expect(line[1]).toEqual({ at: minute - 60_000 + 2_000, rx: 220, tx: 22 })
   })
 
-  it('leaves buckets the live feed already covers untouched', () => {
-    const now = Date.now()
-    sample([speedNode('a', 5, 5)], now - 30_000)
-    const liveBucket = Math.floor((now - 30_000) / SPEED_BUCKET) * SPEED_BUCKET
+  it('fills the minute before the first live sample and leaves the rest as live drew it', () => {
+    const minute = Math.floor(Date.now() / SPEED_BUCKET) * SPEED_BUCKET
+    const now = minute + 30_000
+    sample([speedNode('a', 5, 5)], minute + 10_000)
     seedSpeedHistory([
-      { id: 'a', points: [{ ts: liveBucket + 5_000, rx: 999, tx: 999 }] },
-      { id: 'b', points: [{ ts: liveBucket - 60_000 + 5_000, rx: 7, tx: 7 }] },
+      { id: 'a', points: [{ ts: minute + 5_000, rx: 9, tx: 9 }, { ts: minute + 20_000, rx: 999, tx: 999 }] },
+      { id: 'b', points: [{ ts: minute - 60_000 + 5_000, rx: 7, tx: 7 }] },
     ], [], now)
+    expect(speedHistory.find(entry => entry.at === minute + 5_000)?.speeds.get('a')).toEqual({ rx: 9, tx: 9 })
     expect(speedHistory.some(entry => entry.speeds.get('a')?.rx === 999)).toBe(false)
-    expect(speedHistory.find(entry => entry.at === now - 30_000)?.speeds.get('a')).toEqual({ rx: 5, tx: 5 })
-    expect(speedHistory.find(entry => entry.at === liveBucket - 60_000 + 5_000)?.speeds.get('b')).toEqual({ rx: 7, tx: 7 })
+    expect(speedHistory.find(entry => entry.at === minute + 10_000)?.speeds.get('a')).toEqual({ rx: 5, tx: 5 })
+    expect(speedHistory.find(entry => entry.at === minute - 60_000 + 5_000)?.speeds.get('b')).toEqual({ rx: 7, tx: 7 })
   })
 
   it('drops seeds older than the window and keeps the line ordered', () => {
@@ -268,5 +269,22 @@ describe('speed gaps', () => {
     ])
     const history = [now - 360_000, now - 300_000, now - 120_000, now - 60_000, now].map(at => ({ at, rx: 1, tx: 1 }))
     expect(speedSegments(history).map(run => run.length)).toEqual([2, 2, 1])
+  })
+
+  it('clears a handshake gap the stored seeds cover, but keeps holes and later outages', () => {
+    const minute = Math.floor(Date.now() / SPEED_BUCKET) * SPEED_BUCKET
+    const now = minute + 30_000
+    sample([speedNode('a', 4, 4)], minute + 10_000)
+    recordSpeedGap(minute - 90_000, minute - 88_000)
+    // Covered by a seed point the live feed superseded: still proof of data.
+    recordSpeedGap(minute + 11_000, minute + 12_000)
+    seedSpeedHistory([
+      { id: 'a', points: [minute - 300_000, minute - 120_000, minute - 60_000, minute + 20_000].map(ts => ({ ts, rx: 1, tx: 1 })) },
+    ], [{ from: minute - 240_000, to: minute - 180_000 }], now)
+    recordSpeedGap(minute + 25_000, minute + 28_000)
+    expect(speedGaps).toEqual([
+      { from: minute - 240_000, to: minute - 180_000 },
+      { from: minute + 25_000, to: minute + 28_000 },
+    ])
   })
 })

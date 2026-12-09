@@ -29,6 +29,8 @@ interface ServerState {
   lastSampleTs: number;
   reportFirstTs: number;
   lastRawTs: number;
+  /** Metrics of samples the raw thinning dropped, to ride the next retained sample. */
+  carried: Sample['metrics'];
   reducer: RollupReducer;
   pendingSamples: StoredSample[];
   pendingMinutes: RollupBucket[];
@@ -70,6 +72,7 @@ function emptyState(): ServerState {
     lastSampleTs: 0,
     reportFirstTs: 0,
     lastRawTs: 0,
+    carried: {},
     reducer: createRollupReducer(['1m']),
     pendingSamples: [],
     pendingMinutes: [],
@@ -195,6 +198,7 @@ export class HistoryWriter {
     if (newest.ts <= state.lastSampleTs) {
       state.lastSampleTs = 0;
       state.lastRawTs = 0;
+      state.carried = {};
     }
     let first: StoredSample | undefined;
     for (const sample of ordered) {
@@ -204,8 +208,15 @@ export class HistoryWriter {
       if (sample.ts <= state.lastSampleTs) continue;
       state.lastSampleTs = sample.ts;
       if (state.lastRawTs === 0 || sample.ts - state.lastRawTs >= RAW_SAMPLE_INTERVAL_MS) {
-        state.pendingSamples.push(sample);
+        // A fast frame usually crosses the interval boundary, so a full
+        // report's disk, socket and process figures would otherwise almost
+        // never reach the raw tier: they ride the next retained sample.
+        const carried = Object.keys(state.carried).length > 0;
+        state.pendingSamples.push(carried ? { ...sample, metrics: { ...state.carried, ...sample.metrics } } : sample);
+        state.carried = {};
         state.lastRawTs = sample.ts;
+      } else {
+        state.carried = { ...state.carried, ...sample.metrics };
       }
       state.latest = sample;
       state.pendingMinutes.push(...state.reducer.push(sample));
