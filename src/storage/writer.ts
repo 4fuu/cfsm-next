@@ -13,11 +13,17 @@ import type { OpenServerState, OpenStore } from './open.ts';
 
 export const RAW_SAMPLE_INTERVAL_MS = 10_000;
 /**
- * The latest sample and the minute in progress are saved at most this often
- * while reports keep arriving; the samples and minutes themselves are written
- * as soon as they are accepted.
+ * How often a server's open hour rows and current state are written while
+ * reports keep arriving. A report that arrives after this long is written at
+ * once; faster reports share one row per period instead of writing a row each.
  */
-const STATE_INTERVAL_MS = 30_000;
+export const OPEN_WRITE_INTERVAL_MS = 60_000;
+/**
+ * A report this long after the previous one is written at once, so the idle
+ * and hidden cadences stay durable before their acknowledgement. Only faster
+ * reports, which keep the Hub awake, share the rows.
+ */
+const SLOW_REPORT_INTERVAL_MS = 30_000;
 /** Hour chunks closed by one tick, so a tick stays inside D1's per-invocation query limit. */
 const MAX_HOUR_CLOSES_PER_TICK = 200;
 const LEGACY_IMPORTED = 'legacy_checkpoints_imported';
@@ -192,6 +198,9 @@ export class HistoryWriter {
     const newest = ordered.at(-1);
     if (!newest) return;
     if (state.reportFirstTs > 0 && newest.ts <= state.lastSampleTs && ordered[0]!.ts >= state.reportFirstTs) return;
+    // The idle and hidden cadences are slow enough that the Hub may be
+    // evicted between reports; their samples are written before the reply.
+    const slow = newest.ts - state.lastSampleTs >= SLOW_REPORT_INTERVAL_MS;
     // Nothing in the report is newer than what is stored, and it is not the
     // last report again: the agent's clock was set back, so what it sends from
     // now on is new.
@@ -223,7 +232,7 @@ export class HistoryWriter {
       first ??= sample;
     }
     if (first) state.reportFirstTs = first.ts;
-    this.flush(serverId, state);
+    this.flush(serverId, state, slow);
   }
 
   /** Writes every accepted increment that is still only in memory. */
@@ -231,11 +240,42 @@ export class HistoryWriter {
     for (const [serverId, state] of this.states) this.flush(serverId, state, true);
   }
 
+  /**
+   * Writes what the Hub still holds in memory when its period is about to
+   * close, and otherwise only once per interval. The writer that just started
+   * has nothing durable, so its first report is written before it is answered.
+   */
+  flushDue(now: number): void {
+    for (const [serverId, state] of this.states) this.flush(serverId, state, false, now);
+  }
+
+  /** When the next report still only in memory is due, or null when nothing is waiting. */
+  nextFlushAt(now: number): number | null {
+    let earliest: number | null = null;
+    for (const state of this.states.values()) {
+      if (state.pendingSamples.length === 0 && state.pendingMinutes.length === 0) continue;
+      const at = state.flushedAt === 0 ? now : state.flushedAt + OPEN_WRITE_INTERVAL_MS;
+      if (earliest === null || at < earliest) earliest = at;
+    }
+    return earliest;
+  }
+
+  /** Whether a day that was planned for rebuild is still waiting. */
+  hasQueuedRepair(): boolean {
+    return this.repair.length > 0;
+  }
+
   /** Writes the accepted increments to the Hub's storage; a failure leaves them pending for the next attempt. */
-  private flush(serverId: string, state: ServerState, force = false): void {
+  private flush(serverId: string, state: ServerState, force = false, now = Date.now()): void {
     const rows = state.pendingSamples.length + state.pendingMinutes.length;
-    const stateDue = force || state.flushedAt === 0 || state.lastSampleTs - state.flushedAt >= STATE_INTERVAL_MS;
-    if (rows === 0 && !stateDue) return;
+    if (rows === 0) return;
+    const currentHour = Math.floor(now / HOUR_MS) * HOUR_MS;
+    const currentDay = utcDayStart(now);
+    // A backfilled sample can belong to an hour or day that has already
+    // closed, so it cannot wait for the usual interval.
+    const closes = state.pendingSamples.some((sample) => sample.ts < currentHour)
+      || state.pendingMinutes.some((bucket) => bucket.ts < currentDay);
+    if (!force && !closes && state.flushedAt !== 0 && now - state.flushedAt < OPEN_WRITE_INTERVAL_MS) return;
     const saved: OpenServerState = {
       latest: state.latest,
       lastSampleTs: state.lastSampleTs,
@@ -245,11 +285,9 @@ export class HistoryWriter {
     };
     try {
       this.open.transaction(() => {
-        if (rows > 0) {
-          this.open.putSamples(serverId, state.pendingSamples);
-          this.open.putMinutes(serverId, state.pendingMinutes);
-        }
-        if (stateDue) this.open.saveState(serverId, saved);
+        this.open.putSamples(serverId, state.pendingSamples);
+        this.open.putMinutes(serverId, state.pendingMinutes);
+        this.open.saveState(serverId, saved);
       });
     } catch (error) {
       console.error('[history] open state write failed', error instanceof Error ? error.message : String(error));
@@ -257,7 +295,7 @@ export class HistoryWriter {
     }
     state.pendingSamples = [];
     state.pendingMinutes = [];
-    if (stateDue) state.flushedAt = state.lastSampleTs;
+    state.flushedAt = now;
   }
 
   openPointsSync(serverId: string, from: number, to: number): HistoryPoint[] {
@@ -690,8 +728,10 @@ export class HistoryWriter {
   async tick(now: number, options: TickOptions = {}): Promise<TickReport> {
     if (!Number.isFinite(now)) throw new TypeError('now must be finite');
     const report: TickReport = { sampleChunks: 0, rollupChunks: 0, repairedDays: 0, evictedChunks: 0, evictedBytes: 0 };
+    // What is still in memory is written before its hour or day is read for a
+    // close; the rest waits for its interval.
+    this.flushDue(now);
     const serverIds = this.open.servers();
-    this.flushPending();
 
     await this.closeHours(serverIds, now, report);
     await this.closeDays(serverIds, now, report);

@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { HISTORY_SCHEMA_SQL } from '../src/storage/d1.ts';
-import { encodeChunk, sampleRecord } from '../src/storage/codec.ts';
+import { decodeChunk, encodeChunk, sampleRecord } from '../src/storage/codec.ts';
 
 class D1Adapter {
   readonly db = new DatabaseSync(':memory:');
@@ -828,22 +828,29 @@ test('the alarm waits for the next hour unless something cannot wait', async (t)
   const storage = new ObjectStorage();
   db.db.prepare('INSERT INTO servers (id, name) VALUES (?, ?)').run('node', 'Node');
   const hub = new Hub({ storage, getWebSockets: () => [] }, env);
-  const report = () => hub.fetch(new Request('https://hub/update', {
+  const report = (ts = Date.now()) => hub.fetch(new Request('https://hub/update', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ id: 'node', secret: 'reload-secret', samples: [{ ts: Date.now(), metrics: { cpu: 10 } }] }),
+    body: JSON.stringify({ id: 'node', secret: 'reload-secret', samples: [{ ts, metrics: { cpu: 10 } }] }),
   }));
   assert.equal((await report()).status, 200);
   // The server's last-seen time is due for its hourly write at once.
   assert.equal(storage.alarms.at(-1), noon + 1_000);
 
-  // A report that follows within seconds leaves its samples in memory for a moment.
-  assert.equal((await report()).status, 200);
+  // A report that follows within a minute shares the open hour row; the next
+  // alarm is the moment that report is due to be written.
+  assert.equal((await report(noon + 10_000)).status, 200);
   await hub.alarm();
-  // Nothing is left to write, so the next alarm is the server going offline.
+  assert.equal(storage.alarms.at(-1), noon + 60_000);
+
+  t.mock.timers.tick(60_000);
+  await hub.alarm();
+  // Both samples are in the open hour, so the next alarm is the server going offline.
+  const hour = storage.db.prepare('SELECT data FROM history_open_hours').get() as { data: Uint8Array };
+  assert.equal(decodeChunk('samples', hour.data).length, 2);
   assert.equal(storage.alarms.at(-1), noon + 6 * 60_000 + 1_000);
 
-  t.mock.timers.tick(6 * 60_000 + 1_000);
+  t.mock.timers.tick(5 * 60_000 + 1_000);
   await hub.alarm();
   // From there the next UTC hour closes the open chunk.
   assert.equal(storage.alarms.at(-1), Date.UTC(2026, 0, 1, 13, 0, 1));
@@ -882,7 +889,7 @@ test('a Hub that restarts between idle reports keeps every report and answers wi
   await hub.alarm();
   const chunk = db.db.prepare('SELECT n, data FROM sample_chunks').get() as { n: number; data: Uint8Array };
   assert.equal(chunk.n, 4);
-  assert.equal((storage.db.prepare('SELECT COUNT(*) AS n FROM history_open_samples').get() as { n: number }).n, 0);
+  assert.equal((storage.db.prepare('SELECT COUNT(*) AS n FROM history_open_hours').get() as { n: number }).n, 0);
 });
 
 test('a browser is sent only the newest samples of a report that backfills', async () => {

@@ -5,9 +5,9 @@ import type { OpenStore } from '../src/storage/open.ts';
 export class ObjectStorage implements OpenStore {
   readonly db = new DatabaseSync(':memory:');
 
-  rows(sql: string, ...params: (string | number | null)[]): Record<string, unknown>[] {
+  rows(sql: string, ...params: (string | number | null | Uint8Array)[]): Record<string, unknown>[] {
     const statement = this.db.prepare(sql);
-    if (/^\s*(CREATE|INSERT|UPDATE|DELETE)/i.test(sql)) {
+    if (/^\s*(CREATE|INSERT|UPDATE|DELETE|DROP)/i.test(sql)) {
       statement.run(...params);
       return [];
     }

@@ -250,13 +250,14 @@ D1 tables (names are fixed):
   `resolution` is `5m` or `1h`; `5m` uses one row per UTC day and `1h` uses one row per
   UTC month. `r2_key` follows the same rule as `sample_chunks`.
 - The Hub's open state lives in the Durable Object's own SQLite storage, not in D1:
-  `history_open_samples` holds the raw-tier samples of hours that have not closed,
-  `history_open_minutes` the closed minutes of days that have not closed, and
-  `history_open_state` one row per server with its latest sample and the minute in
-  progress. A report is written here before it is acknowledged, which is what makes the
-  Hub restartable without losing an acknowledged sample. A `checkpoints` table in D1 is
-  left over from earlier versions: it is read once, to bring over what it held, and
-  never written.
+  `history_open_hours` holds each open UTC hour's raw-tier samples packed into one row
+  per server-hour, `history_open_minute_hours` each open UTC hour's closed minutes in one
+  row per server-hour, and `history_open_state` one row per server with its latest
+  sample, raw thinning mark and minute in progress. A report that follows the previous
+  one by 30 seconds or more is written here before it is acknowledged. Faster reports
+  share those rows and are written at most a minute apart, so an eviction can lose at
+  most the last minute of a watched server. A `checkpoints` table in D1 is left over
+  from earlier versions: it is read once, to bring over what it held, and never written.
 - `settings` — `key TEXT PRIMARY KEY, value TEXT`, with `site_options` JSON as before.
 - `webhook_events` — idempotency for the notification webhook.
 - `sessions` — optional server-side session store; only if the signed cookie is not
@@ -297,15 +298,16 @@ must all still work.
   that was evicted restores its servers from its own storage on the next agent report, or
   on a browser's `subscribe` or `activity` frame, before it answers; a cold start reads
   no D1.
-- No report touches D1 or R2. A report writes the samples it had accepted, the minutes
-  that closed and the latest sample to the Hub's own storage before it is acknowledged.
-  The Hub's alarm calls the history writer's `tick(now)`, which writes a closed hour's
-  chunk, a closed day's 5-minute chunk and a closed month's hourly chunk, and applies
-  the retention limits. The alarm is set for the next UTC hour, and sooner when accepted
-  samples are still unwritten, when a server is about to turn offline, or when the
-  hourly write of the servers' last-seen times is due.
-- A restart of the Hub loses no sample it acknowledged. Only when reports arrive faster
-  than one every 30 seconds can an eviction lose part of the minute in progress.
+- No report touches D1 or R2. A report is accepted into memory and shares the open hour
+  rows in the Hub's own storage; a report that follows the previous one by 30 seconds or
+  more is written before it is acknowledged. The Hub's alarm calls the history
+  writer's `tick(now)`, which writes a closed hour's chunk, a closed day's 5-minute chunk
+  and a closed month's hourly chunk, and applies the retention limits. The alarm is set
+  for the next UTC hour, and sooner when a report is due for its next write, when a
+  server is about to turn offline, or when the hourly write of the servers' last-seen
+  times is due.
+- A restart of the Hub loses at most the last minute of a server that reports faster
+  than once every 30 seconds. A slower report is durable before its acknowledgement.
 - A browser is sent the newest 30 samples of a report, so a report that backfills hours
   after an outage is stored in full without being pushed to every open browser.
 - The Hub sets each agent's cadence from the browsers watching its server: every

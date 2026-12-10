@@ -18,11 +18,13 @@ export interface HistoryWriter {
   append(serverId: string, samples: Sample[]): void;
   tick(now: number, options?: TickOptions): Promise<TickReport>;
   flushPending(): void;
+  nextFlushAt(now: number): number | null;
   openPoints(serverId: string, from: number, to: number): HistoryPoint[];
   openMinutes(serverId: string, from: number, to: number): RollupBucket[];
   latest(serverId: string): StoredSample | null;
   latestStored(serverId: string): Promise<StoredSample | null>;
   hasPendingWork(): boolean;
+  hasQueuedRepair(): boolean;
   repairDue(now: number): boolean;
   forget(serverId: string): void;
 }
@@ -47,6 +49,9 @@ export function createHistoryWriter(env: HistoryWriterEnv): HistoryWriter {
     flushPending() {
       engine.flushPending();
     },
+    nextFlushAt(now) {
+      return engine.nextFlushAt(now);
+    },
     openPoints(serverId, from, to) {
       return engine.openPointsSync(serverId, from, to);
     },
@@ -61,6 +66,9 @@ export function createHistoryWriter(env: HistoryWriterEnv): HistoryWriter {
     },
     hasPendingWork() {
       return engine.hasPendingWork();
+    },
+    hasQueuedRepair() {
+      return engine.hasQueuedRepair();
     },
     repairDue(now) {
       return engine.repairDue(now);

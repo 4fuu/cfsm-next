@@ -232,7 +232,9 @@ export class Hub extends DurableObject<Env> {
    */
   private nextAlarmDelay(now = Date.now()): number {
     let delay = Math.max(1_000, (Math.floor(now / HOUR_MS) + 1) * HOUR_MS - now + 1_000);
-    if (this.writer.hasPendingWork() || this.writer.repairDue(now)) delay = Math.min(delay, PENDING_FLUSH_MS);
+    const flushAt = this.writer.nextFlushAt(now);
+    if (flushAt !== null) delay = Math.min(delay, Math.max(1_000, flushAt - now));
+    if (this.writer.hasQueuedRepair() || this.writer.repairDue(now)) delay = Math.min(delay, PENDING_FLUSH_MS);
     if (this.retentionRequested) delay = 1_000;
     if (this.pendingServerTimes.size > 0) {
       delay = Math.min(delay, Math.max(1_000, this.lastMetadataFlushAt + SERVER_METADATA_FLUSH_MS - now + 1_000));

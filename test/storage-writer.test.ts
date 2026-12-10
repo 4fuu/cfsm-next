@@ -60,14 +60,14 @@ class MemoryR2Bucket {
   }
 }
 
-function env(bucket?: MemoryR2Bucket) {
+function env(bucket?: MemoryR2Bucket, open = new ObjectStorage()) {
   const db = new D1Adapter();
   const binding = {
     DB: db,
-    OPEN: new ObjectStorage(),
+    OPEN: open,
     ...(bucket ? { HISTORY_BUCKET: bucket as unknown as R2Bucket } : {}),
   } as unknown as HistoryWriterEnv;
-  return { db, binding };
+  return { db, binding, open };
 }
 
 function sample(ts: number, cpu: number) {
@@ -100,6 +100,68 @@ test('append touches only the Hub storage, and a restarted writer keeps what was
   const history = await queryHistory(binding, { id: 'server', hours: 1, now: now + 10 * 60_000, open, openMinutes: restarted.openMinutes('server', now, now + 3_600_000) });
   assert.equal(history.resolution, 'raw');
   assert.deepEqual(history.points.map((point) => point.cpu), [1, 2]);
+});
+
+test('reports that arrive within a minute share one open hour row', async (t) => {
+  const start = Date.UTC(2026, 0, 1, 12);
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const { binding, open } = env();
+  const writer = createHistoryWriter(binding);
+  await writer.restore();
+  writer.append('server', [sample(start, 1)]);
+  writer.append('server', [sample(start + 10_000, 2)]);
+  assert.equal(writer.hasPendingWork(), true);
+
+  const beforeFlush = createHistoryWriter(binding);
+  await beforeFlush.restore();
+  assert.deepEqual(beforeFlush.openPoints('server', start, start + HOUR_MS).map((point) => point.cpu), [1]);
+  assert.equal((open.db.prepare('SELECT COUNT(*) AS n FROM history_open_hours').get() as { n: number }).n, 1);
+
+  // The Hub's alarm writes what has waited its minute.
+  t.mock.timers.tick(60_000);
+  await writer.tick(start + 60_000);
+  const afterFlush = createHistoryWriter(binding);
+  await afterFlush.restore();
+  assert.deepEqual(afterFlush.openPoints('server', start, start + HOUR_MS).map((point) => point.cpu), [1, 2]);
+  assert.equal((open.db.prepare('SELECT COUNT(*) AS n FROM history_open_hours').get() as { n: number }).n, 1);
+});
+
+test('a report 30 seconds after the previous one is written before it is answered', async (t) => {
+  const start = Date.UTC(2026, 0, 1, 12);
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const { binding } = env();
+  const writer = createHistoryWriter(binding);
+  await writer.restore();
+  writer.append('server', [sample(start, 1)]);
+  writer.append('server', [sample(start + 30_000, 2)]);
+  assert.equal(writer.hasPendingWork(), false);
+
+  const restarted = createHistoryWriter(binding);
+  await restarted.restore();
+  assert.deepEqual(restarted.openPoints('server', start, start + HOUR_MS).map((point) => point.cpu), [1, 2]);
+});
+
+test('a Hub that kept one row per sample and minute migrates to packed open rows', async () => {
+  const open = new ObjectStorage();
+  open.db.exec(`
+    CREATE TABLE history_open_samples (server_id TEXT NOT NULL, ts INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (server_id, ts)) WITHOUT ROWID;
+    CREATE TABLE history_open_minutes (server_id TEXT NOT NULL, ts INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (server_id, ts)) WITHOUT ROWID;
+  `);
+  const start = Date.UTC(2026, 0, 1, 12);
+  const insertSample = open.db.prepare('INSERT INTO history_open_samples (server_id, ts, data) VALUES (?, ?, ?)');
+  insertSample.run('server', start, JSON.stringify(sample(start, 1)));
+  insertSample.run('server', start + 10_000, JSON.stringify(sample(start + 10_000, 2)));
+  open.db.prepare('INSERT INTO history_open_minutes (server_id, ts, data) VALUES (?, ?, ?)')
+    .run('server', start, JSON.stringify({ ts: start, n: 2, cpu: 1.5 }));
+
+  const { binding } = env(undefined, open);
+  const writer = createHistoryWriter(binding);
+  await writer.restore();
+  assert.deepEqual(writer.openPoints('server', start, start + HOUR_MS).map((point) => point.cpu), [1, 2]);
+  assert.deepEqual(writer.openMinutes('server', start, start + HOUR_MS).map((bucket) => [bucket.n, bucket.cpu]), [[2, 1.5]]);
+  const names = (open.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'history_open_%'").all() as Array<{ name: string }>).map((row) => row.name);
+  assert.equal(names.includes('history_open_samples'), false);
+  assert.equal(names.includes('history_open_minutes'), false);
 });
 
 test('closed chunks live in R2 while D1 keeps the readable index', async () => {

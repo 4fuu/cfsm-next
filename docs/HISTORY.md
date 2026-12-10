@@ -76,7 +76,13 @@ Targets for six servers:
 | D1 statements per hourly tick, all servers | ≤ 40 |
 | D1 rows read per server, 5-year query | ≤ 62 |
 | Retained 1-hour D1 size, 5 years | ≤ 60 MiB |
-| Samples lost on a Hub restart | none that the Hub acknowledged |
+| Hub rows written per day, per server, 2 s watched | ≤ 4,400 |
+| Hub rows written per day, per server, 30 s hidden | ≤ 7,300 |
+| Samples lost on a Hub restart | at most the last minute of a server reporting faster than once every 30 seconds |
+
+The Workers Free plan allows 100,000 rows written per day per account. Five servers
+watched at two seconds write about 22,000 rows per day, so the packing leaves room for
+more servers without moving to a paid plan.
 
 ## What the Hub keeps while a period is still open
 
@@ -86,14 +92,18 @@ and survives the Hub being evicted from memory or redeployed:
 
 | Table | Holds | Until |
 |---|---|---|
-| `history_open_samples` | the raw-tier sample of the last ten seconds, one row each | its hour closes |
-| `history_open_minutes` | every closed minute with its counts, sums and peaks, one row each | its day closes |
-| `history_open_state` | one row per server: the latest sample and the minute in progress | replaced as reports arrive |
+| `history_open_hours` | every raw-tier sample of an open UTC hour, packed into one row per server-hour | its hour closes |
+| `history_open_minute_hours` | every closed minute of an open UTC hour, with its counts, sums and peaks, in one row per server-hour | its day closes |
+| `history_open_state` | one row per server: the latest sample, the raw thinning mark and the minute in progress | rewritten with the next write |
 
-A report is accepted into memory and written to these tables before the Hub acknowledges
-it, so a Hub that restarts loses nothing it acknowledged. When reports arrive faster than
-one every thirty seconds, the latest sample and the minute in progress are saved at most
-every thirty seconds; an eviction in between can lose that part of one minute.
+A report is accepted into memory. A report that follows the previous one by 30 seconds
+or more is written, together with its closed minutes and the server state, before the Hub
+acknowledges it, which keeps the idle and hidden cadences durable. Faster reports keep
+the Hub awake, so they share the open hour rows and are written at most a minute apart;
+a Hub that is evicted in between can lose at most the last minute of their raw tier and
+of the minute in progress, and the browser already has the live data it was sent. A
+report for a period that has already closed is written at once instead of waiting for
+the interval.
 
 The minute buckets see every sample, so a peak between two stored raw samples still
 counts toward the 5-minute and hourly maxima.
@@ -102,10 +112,11 @@ counts toward the 5-minute and hourly maxima.
 
 - **The Hub Durable Object** owns the write path and calls the history engine in
   `src/storage/`:
-  - On each accepted report it adds the samples, the minutes that closed and the latest
-    sample to its own storage. No report touches D1 or R2.
+  - A report is accepted into memory. A slow report writes at once; faster reports write
+    the samples and closed minutes of each open hour and the server's state, at most once
+    a minute. No report touches D1 or R2.
   - Its alarm closes what is due. In quiet operation the alarm is set for the next UTC
-    hour; it comes sooner when accepted samples are still unwritten, when a server is
+    hour; it comes sooner when a report is due for its next write, when a server is
     about to turn offline, and for the hourly write of the servers' last-seen times.
   - `writer.tick(now)` from that alarm writes a closed hour's samples to R2 and their D1
     index row, sums a closed day's minutes into its 5-minute chunk, and sums a closed

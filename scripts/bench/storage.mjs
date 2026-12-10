@@ -104,9 +104,16 @@ const hourlyChunkRows = SERVERS.length * 60;
 const hourlyRetainedBytes = hourlyChunkRows * hourlyMonth.length;
 const hourlyWritesPerDay = SERVERS.length * 12 / 365;
 const hourlyBytesPerDay = Math.round(hourlyRetainedBytes / 365);
-// A stored sample every ten seconds and a closed minute every minute are each
-// written and later deleted; the latest-sample row is rewritten at most every 30 seconds.
-const hubRowsPerDay = (collectSeconds) => 2 * (Math.min(86_400 / collectSeconds, 8_640) + Math.min(86_400 / collectSeconds, 1_440)) + Math.min(86_400 / collectSeconds, 2_880);
+// An open hour's samples and its closed minutes are each packed into one row.
+// A write touches the sample hour row and the server's state row, and the
+// minute hour row only when a minute closed. Reports at least 30 seconds apart
+// write at once; faster reports share the rows and write at most once a minute.
+// Each packed row is deleted when its chunk is written.
+const hubRowsPerDay = (collectSeconds) => {
+  const reports = 86_400 / collectSeconds;
+  const writes = collectSeconds < 30 ? Math.min(reports, 1_440) : reports;
+  return 2 * writes + Math.min(writes, 1_440) + 24 + 24;
+};
 
 console.log('Storage bench — 6 servers, 60 s reporting: raw in R2, rollups in D1, open state in the Hub');
 console.log('');
@@ -116,12 +123,12 @@ console.log(`| Raw | R2 object, D1 index row | ${SERVERS.length * 24} | ${rawHou
 console.log(`| 5-minute | D1 | ${SERVERS.length} | ${(fiveMinuteDay.length * SERVERS.length).toLocaleString('en-US')} |`);
 console.log(`| 1-hour | D1 | ${hourlyWritesPerDay.toFixed(2)} average; ${SERVERS.length} on month close | ${hourlyBytesPerDay.toLocaleString('en-US')} average |`);
 console.log('');
-console.log('No report touches D1 or R2: a report writes the accepted samples to the Hub\'s own storage,');
-console.log('and the hourly alarm closes what has expired into chunks. A Hub that restarts loses nothing it acknowledged.');
+console.log('No report touches D1 or R2: a report shares the open hour rows in the Hub\'s own storage,');
+console.log('and the hourly alarm closes what has expired into chunks. A report that arrives 30 seconds or more after the previous one is written before it is answered.');
 console.log('');
-console.log('| Hub storage, rows written per server per day | Samples every 5 min (idle) | Samples every 10 s | Samples every 2 s (watched) |');
-console.log('|---|---:|---:|---:|');
-console.log(`| Samples, minutes, latest-sample row, and their deletion | ${hubRowsPerDay(300).toLocaleString('en-US')} | ${hubRowsPerDay(10).toLocaleString('en-US')} | ${hubRowsPerDay(2).toLocaleString('en-US')} |`);
+console.log('| Hub storage, rows written per server per day | Reports every 5 min (idle) | Reports every 30 s (hidden) | Reports every 10 s | Reports every 2 s (watched) |');
+console.log('|---|---:|---:|---:|---:|');
+console.log(`| Open hour row, open minute-hour row, state row, and their deletions | ${hubRowsPerDay(300).toLocaleString('en-US')} | ${hubRowsPerDay(30).toLocaleString('en-US')} | ${hubRowsPerDay(10).toLocaleString('en-US')} | ${hubRowsPerDay(2).toLocaleString('en-US')} |`);
 console.log('');
 console.log('| Retained tier | Store | Rows, 6 servers | Chunk bytes |');
 console.log('|---|---|---:|---:|');

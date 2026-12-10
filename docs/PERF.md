@@ -173,7 +173,11 @@ pointer/keyboard interaction. The globe island starts independently after first 
 | Size eviction | oldest chunks removed first; deletion stops as soon as the cap is met |
 
 The raw tier decimates to one sample per 10 seconds while live state and rollup
-reducers still see every report. Accepted samples are written to the Hub's own storage
-before the report is acknowledged, so a Hub that restarts keeps all of them.
-Retention runs on the first maintenance tick after each UTC hour changes and applies
-the configured age and size limits. WebSocket batch frames are coalesced for 220 ms.
+reducers still see every report. An open hour's samples and its closed minutes are each
+packed into one row, and a server's open state is written with them. A 2-second
+watched server writes about 4,368 rows per day, against 23,040 when every sample and
+minute had its own row and its own delete; a 30-second hidden server, whose reports are
+written at once, writes about 7,248. A report that follows the previous one by 30
+seconds or more is durable before it is acknowledged. Retention runs on the first
+maintenance tick after each UTC hour changes and applies the configured age and size
+limits. WebSocket batch frames are coalesced for 220 ms.
