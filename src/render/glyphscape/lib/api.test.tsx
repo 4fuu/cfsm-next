@@ -242,6 +242,17 @@ describe('speed gaps', () => {
     expect(speedSegments(history, [])).toHaveLength(1)
   })
 
+  it('joins the live sample to a stored window whose last point is minutes old', () => {
+    const minute = Math.floor(Date.now() / SPEED_BUCKET) * SPEED_BUCKET
+    const now = minute + 30_000
+    // The live feed is already here when the seed arrives; the server's gap
+    // ends just before that sample because its query ran earlier.
+    sample([speedNode('a', 99, 9)], now)
+    const points = [0, 1, 2, 3].map((i) => ({ ts: minute - (5 - i) * SPEED_BUCKET, rx: 10 + i, tx: 1 }))
+    seedSpeedHistory([{ id: 'a', points }], [{ from: minute - 90_000, to: now - 1_000 }], now)
+    expect(speedSegments(throughput(['a'])).map((run) => run.length)).toEqual([5])
+  })
+
   it('merges an outage that extends a previous one and trims with the window', () => {
     const now = Date.now()
     recordSpeedGap(now - 700_000, now - 650_000)

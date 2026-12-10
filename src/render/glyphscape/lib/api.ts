@@ -177,8 +177,10 @@ export function seedSpeedHistory(seeds: readonly SpeedSeed[], gaps: ReadonlyArra
       bucket.speeds.set(seed.id, { rx: point.rx, tx: point.tx })
     }
   }
+  let lastSeeded = -Infinity
   for (const [, bucket] of [...buckets.entries()].sort((left, right) => left[0] - right[0])) {
     speedHistory.push({ at: bucket.at, speeds: bucket.speeds })
+    lastSeeded = Math.max(lastSeeded, bucket.at)
   }
   speedHistory.sort((left, right) => left.at - right.at)
   // The hub answered for the whole window up to `now` and reports its real
@@ -190,7 +192,15 @@ export function seedSpeedHistory(seeds: readonly SpeedSeed[], gaps: ReadonlyArra
       if (gap.from >= first && gap.to <= now) speedGaps.splice(i, 1)
     }
   }
-  for (const gap of gaps) speedGaps.push({ from: gap.from, to: gap.to })
+  // A gap that starts after the newest seeded sample is the window's open
+  // end, not a hole: storage has not caught up to now yet, and the live feed
+  // carries the line on from the first sample it receives. Without seeds,
+  // the gap that reaches now is that same open end.
+  const hasSeeds = Number.isFinite(lastSeeded)
+  for (const gap of gaps) {
+    if (hasSeeds ? gap.from >= lastSeeded : gap.to >= now) continue
+    speedGaps.push({ from: gap.from, to: gap.to })
+  }
   normalizeGaps()
   trimSpeeds(now)
 }
